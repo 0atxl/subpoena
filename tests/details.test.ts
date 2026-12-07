@@ -32,6 +32,7 @@ import {
   detailInputFromBundle,
   estimateLocFromBytes,
   flattenContributionWeeks,
+  mergeCommitCountsIntoLanguageMetrics,
   type DetailInput,
 } from '../src/engine/details';
 import { makeSealedBundle } from '../src/optout';
@@ -1015,7 +1016,7 @@ describe('api/gh language & archived preservation and api/detail endpoint', () =
               defaultBranchRef: {
                 target: {
                   history: {
-                    totalCount: 2,
+                    pageInfo: { hasNextPage: false },
                     nodes: [
                       { additions: 120, deletions: 30 },
                       { additions: 80, deletions: 10 },
@@ -1033,8 +1034,8 @@ describe('api/gh language & archived preservation and api/detail endpoint', () =
             id: 'U_kgDOStageTest',
             login: 'stagedev',
             name: 'Stage Dev',
-            contributionYears: [2026, 2025],
             contributionsCollection: {
+              contributionYears: [2026, 2025],
               totalCommitContributions: 44,
               totalIssueContributions: 3,
               totalPullRequestContributions: 5,
@@ -1068,23 +1069,45 @@ describe('api/gh language & archived preservation and api/detail endpoint', () =
       { fetchImpl: stagedFetch, token: 'ghp_test', now: FIXED_NOW },
     );
     expect(coreRes.status).toBe(200);
-    expect(gqlCalls).toHaveLength(2); // 1 core + 1 aliased multi-year
+    expect(gqlCalls).toHaveLength(2); // parallel CORE_CALENDAR_QUERY + CORE_PORTFOLIO_QUERY
+    for (const q of gqlCalls) {
+      // Regression check: contributionYears must only appear inside contributionsCollection, never on User directly
+      if (q.includes('contributionYears')) {
+        expect(q).toMatch(/contributionsCollection\s*\{[^}]*contributionYears/s);
+        expect(q).not.toMatch(/user\s*\([^)]*\)\s*\{[^{]*contributionYears/s);
+      }
+    }
     const coreBody = (await coreRes.json()) as DetailCoreResponseBody;
     expect(coreBody.nodeId).toBe('U_kgDOStageTest');
+    expect(coreBody.contributionYears).toEqual([2026, 2025]);
+    expect(coreBody.calendar?.total).toBe(7);
     expect(coreBody.codeVolume?.estimatedTotalLoc).toBe(1000);
-    expect(coreBody.quarterlyActivity.some((x) => x.quarter === '2025-Q2' && x.count === 12)).toBe(true);
+    expect(coreBody.quarterlyActivity.some((x) => x.quarter === '2026-Q4' && x.count === 7)).toBe(true);
     expect(coreBody.extras?.workMix?.restrictedPrivate).toBe(4);
 
     const churnRes = await handleDetailRequest(
-      new Request('https://subpoena.test/api/detail?u=stagedev&mode=churn&nodeId=U_kgDOStageTest&repos=dev/app'),
-      { fetchImpl: stagedFetch, token: 'ghp_test' },
+      new Request(
+        'https://subpoena.test/api/detail?u=stagedev&mode=churn&nodeId=U_kgDOStageTest&repos=dev/app&enrich=1&years=2026,2025',
+      ),
+      { fetchImpl: stagedFetch, token: 'ghp_test', now: FIXED_NOW },
     );
     expect(churnRes.status).toBe(200);
+    const historyQuery = gqlCalls.find((q) => q.includes('history(first:'));
+    expect(historyQuery).toContain('pageInfo { hasNextPage }');
+    expect(historyQuery).not.toContain('totalCount');
     const churnBody = (await churnRes.json()) as DetailChurnResponseBody;
     expect(churnBody.timedOut).toBe(false);
     expect(churnBody.churn?.additions).toBe(200);
     expect(churnBody.churn?.deletions).toBe(40);
     expect(churnBody.churn?.netLines).toBe(160);
+    expect(churnBody.quarterlyActivity?.some((x) => x.quarter === '2025-Q2' && x.count === 12)).toBe(true);
+    expect(churnBody.topCommittedRepos?.[0]?.commits).toBe(44);
+    expect(churnBody.contributedTo?.totalCount).toBe(2);
+    const mergedLangs = mergeCommitCountsIntoLanguageMetrics(
+      coreBody.languageMetrics,
+      churnBody.commitRepos,
+    );
+    expect(mergedLangs[0]?.commits).toBe(44);
 
     // Timeout during Stage 2 churn must fail gracefully with timedOut=true and no-store
     const timeoutFetch: FetchLike = async () => {
@@ -1099,5 +1122,71 @@ describe('api/gh language & archived preservation and api/detail endpoint', () =
     const timedOutBody = (await timedOutChurn.json()) as DetailChurnResponseBody;
     expect(timedOutBody.timedOut).toBe(true);
     expect(timedOutBody.churn?.timedOut).toBe(true);
+  });
+
+  it('keeps partial Stage 1 exhibits when one GraphQL split times out and returns 504 when both time out', async () => {
+    const partialFetch: FetchLike = async (_input, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { query?: string };
+      if (body.query?.includes('contributionCalendar')) {
+        throw new DOMException('calendar timed out', 'TimeoutError');
+      }
+      return jsonResponse({
+        data: {
+          user: {
+            id: 'U_kgDOPartial',
+            login: 'partialdev',
+            repositories: {
+              totalCount: 1,
+              nodes: [
+                {
+                  name: 'core',
+                  nameWithOwner: 'partialdev/core',
+                  isFork: false,
+                  stargazerCount: 9,
+                  diskUsage: 100,
+                  primaryLanguage: { name: 'Python' },
+                  languages: {
+                    totalSize: 32_000,
+                    edges: [{ size: 32_000, node: { name: 'Python' } }],
+                  },
+                },
+              ],
+            },
+            pullRequests: { totalCount: 3, nodes: [{ state: 'MERGED', additions: 10, deletions: 2 }] },
+            mergedPrs: { totalCount: 3 },
+            openPrs: { totalCount: 0 },
+            closedPrs: { totalCount: 0 },
+            issues: { totalCount: 1 },
+            openIssues: { totalCount: 0 },
+            closedIssues: { totalCount: 1 },
+          },
+          rateLimit: { limit: 5000, remaining: 4990, cost: 1, resetAt: '2026-11-16T13:00:00Z' },
+        },
+      });
+    };
+
+    const partialRes = await handleDetailRequest(
+      new Request('https://subpoena.test/api/detail?u=partialdev&mode=core'),
+      { fetchImpl: partialFetch, token: 'ghp_test', now: FIXED_NOW },
+    );
+    expect(partialRes.status).toBe(200);
+    expect(partialRes.headers.get('Cache-Control')).toBe('no-store');
+    const partialBody = (await partialRes.json()) as DetailCoreResponseBody;
+    expect(partialBody.partialTimedOut).toBe(true);
+    expect(partialBody.calendarTimedOut).toBe(true);
+    expect(partialBody.calendar).toBeNull();
+    expect(partialBody.codeVolume?.estimatedTotalLoc).toBe(1000);
+
+    const bothTimeoutFetch: FetchLike = async () => {
+      throw new DOMException('all timed out', 'TimeoutError');
+    };
+    const bothRes = await handleDetailRequest(
+      new Request('https://subpoena.test/api/detail?u=partialdev&mode=core'),
+      { fetchImpl: bothTimeoutFetch, token: 'ghp_test', now: FIXED_NOW },
+    );
+    expect(bothRes.status).toBe(504);
+    expect(bothRes.headers.get('Cache-Control')).toBe('no-store');
+    const bothJson = (await bothRes.json()) as DetailErrorBody & { timedOut?: boolean };
+    expect(bothJson.timedOut).toBe(true);
   });
 });

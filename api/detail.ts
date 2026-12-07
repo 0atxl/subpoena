@@ -6,6 +6,8 @@ import {
 } from '../src/engine/charges.js';
 import {
   buildDetailReport,
+  buildQuarterlyActivity,
+  buildTopCommittedRepos,
   detailInputFromBundle,
   flattenContributionWeeks,
   type AuthoredChurnReport,
@@ -37,8 +39,8 @@ import {
 import type { GitHubBundle, MissingParts } from './presets.js';
 
 const GITHUB_GRAPHQL_URL = 'https://api.github.com/graphql';
-const GRAPHQL_TIMEOUT_MS = 4_500;
-const CHURN_TIMEOUT_MS = 4_500;
+const GRAPHQL_TIMEOUT_MS = 8_500;
+const CHURN_TIMEOUT_MS = 6_000;
 const REPO_FULL_NAME_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const NODE_ID_RE = /^[A-Za-z0-9_=+-]{4,120}$/;
 
@@ -59,57 +61,154 @@ const CONTRIBUTION_CALENDAR_QUERY = `
   }
 `;
 
+const CORE_CALENDAR_FIELDS = `
+  id
+  contributionsCollection {
+    contributionYears
+    totalCommitContributions
+    totalIssueContributions
+    totalPullRequestContributions
+    totalPullRequestReviewContributions
+    totalRepositoryContributions
+    restrictedContributionsCount
+    contributionCalendar {
+      weeks {
+        contributionDays {
+          date
+          contributionCount
+        }
+      }
+    }
+  }
+`;
+
+const CORE_PORTFOLIO_FIELDS = `
+  id
+  login
+  name
+  bio
+  company
+  location
+  websiteUrl
+  twitterUsername
+  status {
+    emoji
+    message
+    indicatesLimitedAvailability
+  }
+  followers { totalCount }
+  following { totalCount }
+  starredRepositories { totalCount }
+  gists { totalCount }
+  sponsors { totalCount }
+  sponsoring { totalCount }
+  socialAccounts(first: 5) {
+    nodes {
+      provider
+      url
+    }
+  }
+  organizations(first: 10) {
+    totalCount
+    nodes {
+      login
+      name
+    }
+  }
+  pinnedItems(first: 6, types: [REPOSITORY, GIST]) {
+    nodes {
+      ... on Repository {
+        name
+        nameWithOwner
+        stargazerCount
+        primaryLanguage { name }
+      }
+      ... on Gist {
+        name
+        stargazerCount
+      }
+    }
+  }
+  repositories(
+    first: 60
+    ownerAffiliations: OWNER
+    isFork: false
+    privacy: PUBLIC
+    orderBy: { field: STARGAZERS, direction: DESC }
+  ) {
+    totalCount
+    nodes {
+      name
+      nameWithOwner
+      isFork
+      isArchived
+      stargazerCount
+      forkCount
+      diskUsage
+      createdAt
+      pushedAt
+      licenseInfo { spdxId name }
+      primaryLanguage { name }
+      languages(first: 8, orderBy: { field: SIZE, direction: DESC }) {
+        totalSize
+        edges {
+          size
+          node { name color }
+        }
+      }
+    }
+  }
+  pullRequests(first: 15, orderBy: { field: CREATED_AT, direction: DESC }) {
+    totalCount
+    nodes {
+      state
+      additions
+      deletions
+      mergedAt
+    }
+  }
+  mergedPrs: pullRequests(states: [MERGED]) { totalCount }
+  openPrs: pullRequests(states: [OPEN]) { totalCount }
+  closedPrs: pullRequests(states: [CLOSED]) { totalCount }
+  issues { totalCount }
+  openIssues: issues(states: [OPEN]) { totalCount }
+  closedIssues: issues(states: [CLOSED]) { totalCount }
+`;
+
+const CORE_CALENDAR_QUERY = `
+  query($login: String!) {
+    user(login: $login) {
+      ${CORE_CALENDAR_FIELDS}
+    }
+    rateLimit {
+      limit
+      remaining
+      cost
+      resetAt
+    }
+  }
+`;
+
+const CORE_PORTFOLIO_QUERY = `
+  query($login: String!) {
+    user(login: $login) {
+      ${CORE_PORTFOLIO_FIELDS}
+    }
+    rateLimit {
+      limit
+      remaining
+      cost
+      resetAt
+    }
+  }
+`;
+
 const DETAIL_CORE_QUERY = `
   query($login: String!) {
     user(login: $login) {
-      id
-      login
-      name
-      bio
-      company
-      location
-      websiteUrl
-      twitterUsername
-      status {
-        emoji
-        message
-        indicatesLimitedAvailability
-      }
-      followers { totalCount }
-      following { totalCount }
-      starredRepositories { totalCount }
-      gists { totalCount }
-      sponsors { totalCount }
-      sponsoring { totalCount }
-      socialAccounts(first: 5) {
-        nodes {
-          provider
-          url
-        }
-      }
-      organizations(first: 10) {
-        totalCount
-        nodes {
-          login
-          name
-        }
-      }
-      pinnedItems(first: 6, types: [REPOSITORY, GIST]) {
-        nodes {
-          ... on Repository {
-            name
-            nameWithOwner
-            stargazerCount
-            primaryLanguage { name }
-          }
-          ... on Gist {
-            name
-            stargazerCount
-          }
-        }
-      }
-      contributionYears
+      ${CORE_PORTFOLIO_FIELDS}
       contributionsCollection {
+        contributionYears
         totalCommitContributions
         totalIssueContributions
         totalPullRequestContributions
@@ -124,7 +223,7 @@ const DETAIL_CORE_QUERY = `
             }
           }
         }
-        commitContributionsByRepository(maxRepositories: 100) {
+        commitContributionsByRepository(maxRepositories: 20) {
           repository {
             name
             nameWithOwner
@@ -135,69 +234,50 @@ const DETAIL_CORE_QUERY = `
           contributions { totalCount }
         }
       }
-      repositories(
-        first: 100
-        ownerAffiliations: OWNER
-        isFork: false
-        privacy: PUBLIC
-        orderBy: { field: STARGAZERS, direction: DESC }
-      ) {
-        totalCount
-        nodes {
-          name
-          nameWithOwner
-          isFork
-          isArchived
-          stargazerCount
-          forkCount
-          diskUsage
-          createdAt
-          pushedAt
-          licenseInfo { spdxId name }
-          primaryLanguage { name }
-          languages(first: 10, orderBy: { field: SIZE, direction: DESC }) {
-            totalSize
-            edges {
-              size
-              node { name color }
-            }
-          }
-        }
-      }
-      repositoriesContributedTo(
-        first: 30
-        privacy: PUBLIC
-        includeUserRepositories: false
-        contributionTypes: [COMMIT, PULL_REQUEST]
-      ) {
-        totalCount
-        nodes {
-          nameWithOwner
-          stargazerCount
-          primaryLanguage { name }
-        }
-      }
-      pullRequests(first: 50, orderBy: { field: CREATED_AT, direction: DESC }) {
-        totalCount
-        nodes {
-          state
-          additions
-          deletions
-          mergedAt
-        }
-      }
-      mergedPrs: pullRequests(states: [MERGED]) { totalCount }
-      openPrs: pullRequests(states: [OPEN]) { totalCount }
-      closedPrs: pullRequests(states: [CLOSED]) { totalCount }
-      issues { totalCount }
-      openIssues: issues(states: [OPEN]) { totalCount }
-      closedIssues: issues(states: [CLOSED]) { totalCount }
     }
     rateLimit {
       limit
       remaining
       cost
       resetAt
+    }
+  }
+`;
+
+const STAGE2_COMMIT_REPOS_QUERY = `
+  query($login: String!) {
+    user(login: $login) {
+      contributionsCollection {
+        commitContributionsByRepository(maxRepositories: 25) {
+          repository {
+            name
+            nameWithOwner
+            isPrivate
+            stargazerCount
+            primaryLanguage { name }
+          }
+          contributions { totalCount }
+        }
+      }
+    }
+  }
+`;
+
+const STAGE2_CONTRIBUTED_TO_QUERY = `
+  query($login: String!) {
+    user(login: $login) {
+      repositoriesContributedTo(
+        first: 10
+        privacy: PUBLIC
+        includeUserRepositories: false
+      ) {
+        totalCount
+        nodes {
+          nameWithOwner
+          stargazerCount
+          primaryLanguage { name }
+        }
+      }
     }
   }
 `;
@@ -213,6 +293,9 @@ export interface DetailRequestOptions extends FetchBundleOptions {
 export interface DetailCoreResponseBody {
   handle: string;
   orgOrUnavailable?: boolean;
+  partialTimedOut?: boolean;
+  calendarTimedOut?: boolean;
+  portfolioTimedOut?: boolean;
   calendar: DetailReport['calendar'];
   calendarUnit: 'contributions';
   languageMetrics: LanguageMetricSlice[];
@@ -222,6 +305,7 @@ export interface DetailCoreResponseBody {
   codeVolume: CodeVolumeExhibit | null;
   extras: GraphQLExtras | null;
   repoCandidates: string[];
+  contributionYears?: number[];
   nodeId: string | null;
   rateLimit: GraphQLRateLimit | null;
 }
@@ -231,6 +315,10 @@ export interface DetailChurnResponseBody {
   churn: AuthoredChurnReport | null;
   timedOut: boolean;
   skippedQuota: boolean;
+  quarterlyActivity?: QuarterlyPoint[];
+  topCommittedRepos?: TopCommittedRepo[];
+  commitRepos?: GraphQLCommitRepoSlice[];
+  contributedTo?: GraphQLExtras['contributedTo'];
 }
 
 export interface DetailResponseBody extends DetailReport {
@@ -295,6 +383,7 @@ interface GraphQLRawUser {
   } | null;
   contributionYears?: number[];
   contributionsCollection?: {
+    contributionYears?: number[];
     totalCommitContributions?: number;
     totalIssueContributions?: number;
     totalPullRequestContributions?: number;
@@ -352,6 +441,7 @@ interface DetailGraphQLResult {
   commitRepos: GraphQLCommitRepoSlice[] | null;
   extras: GraphQLExtras | null;
   repoCandidates: string[];
+  contributionYears?: number[];
 }
 
 function makeSealedResponse(handle: string): FetchDetailResponse {
@@ -634,6 +724,69 @@ function parseGraphQLUserExtras(
   };
 }
 
+function extractRepoCandidates(
+  commitRepos: GraphQLCommitRepoSlice[] | null,
+  graphqlRepos: GraphQLRepoNode[] | null,
+): string[] {
+  const repoSet = new Set<string>();
+  const addCandidate = (fullName?: string, isPrivate?: boolean) => {
+    if (isPrivate || !fullName || !REPO_FULL_NAME_RE.test(fullName)) return;
+    if (!repoSet.has(fullName) && repoSet.size < 8) {
+      repoSet.add(fullName);
+    }
+  };
+  for (const cr of commitRepos ?? []) {
+    addCandidate(cr.repository?.nameWithOwner, cr.repository?.isPrivate);
+  }
+  const byRecent = [...(graphqlRepos ?? [])].sort((a, b) => {
+    const ap = a.pushedAt ?? '';
+    const bp = b.pushedAt ?? '';
+    return ap < bp ? 1 : ap > bp ? -1 : b.stargazerCount - a.stargazerCount;
+  });
+  for (const r of byRecent) {
+    addCandidate(r.nameWithOwner, false);
+  }
+  return [...repoSet];
+}
+
+function buildGraphQLResultFromUser(
+  rawUser: GraphQLRawUser,
+  rateLimit: GraphQLRateLimit | null,
+): Omit<DetailGraphQLResult, 'multiYearDays'> & { years: number[] } {
+  const weeks = rawUser.contributionsCollection?.contributionCalendar?.weeks;
+  const calendarDays = Array.isArray(weeks) ? flattenContributionWeeks(weeks) : null;
+
+  const rawRepoNodes = rawUser.repositories?.nodes;
+  const graphqlRepos: GraphQLRepoNode[] | null = Array.isArray(rawRepoNodes)
+    ? rawRepoNodes.map((r) => ({
+        ...r,
+        fork: Boolean(r.isFork ?? r.fork),
+      }))
+    : null;
+  const totalPublicOwnedRepos = rawUser.repositories?.totalCount ?? null;
+  const commitRepos = Array.isArray(
+    rawUser.contributionsCollection?.commitContributionsByRepository,
+  )
+    ? rawUser.contributionsCollection.commitContributionsByRepository
+    : null;
+  const extras = parseGraphQLUserExtras(rawUser, rateLimit);
+  const years =
+    rawUser.contributionsCollection?.contributionYears ??
+    rawUser.contributionYears ??
+    [];
+
+  return {
+    calendarDays,
+    graphqlRepos,
+    totalPublicOwnedRepos,
+    commitRepos,
+    extras,
+    repoCandidates: extractRepoCandidates(commitRepos, graphqlRepos),
+    contributionYears: years,
+    years,
+  };
+}
+
 export async function fetchDetailGraphQL(
   handle: string,
   options: {
@@ -661,65 +814,121 @@ export async function fetchDetailGraphQL(
     return null;
   }
 
-  const weeks = rawUser.contributionsCollection?.contributionCalendar?.weeks;
-  const calendarDays = Array.isArray(weeks) ? flattenContributionWeeks(weeks) : null;
-
-  const rawRepoNodes = rawUser.repositories?.nodes;
-  const graphqlRepos: GraphQLRepoNode[] | null = Array.isArray(rawRepoNodes)
-    ? rawRepoNodes.map((r) => ({
-        ...r,
-        fork: Boolean(r.isFork ?? r.fork),
-      }))
-    : null;
-  const totalPublicOwnedRepos = rawUser.repositories?.totalCount ?? null;
-  const commitRepos = Array.isArray(
-    rawUser.contributionsCollection?.commitContributionsByRepository,
-  )
-    ? rawUser.contributionsCollection.commitContributionsByRepository
-    : null;
   const rateLimit = parsed.data?.rateLimit ?? null;
-  const extras = parseGraphQLUserExtras(rawUser, rateLimit);
-
-  // Build up to 8 public repo candidates for Stage 2 authored churn
-  const repoSet = new Set<string>();
-  const addCandidate = (fullName?: string, isPrivate?: boolean) => {
-    if (isPrivate || !fullName || !REPO_FULL_NAME_RE.test(fullName)) return;
-    if (!repoSet.has(fullName) && repoSet.size < 8) {
-      repoSet.add(fullName);
-    }
-  };
-  for (const cr of commitRepos ?? []) {
-    addCandidate(cr.repository?.nameWithOwner, cr.repository?.isPrivate);
-  }
-  for (const r of graphqlRepos ?? []) {
-    addCandidate(r.nameWithOwner, false);
-  }
+  const base = buildGraphQLResultFromUser(rawUser, rateLimit);
 
   let multiYearDays: CalendarDay[] | null = null;
-  const years = rawUser.contributionYears;
   const quotaSafe = !rateLimit || rateLimit.remaining >= 150;
-  if (Array.isArray(years) && years.length > 0 && quotaSafe) {
+  if (Array.isArray(base.years) && base.years.length > 0 && quotaSafe) {
     const extraDays = await fetchMultiYearCalendarDays(
       handle,
-      years,
+      base.years,
       options.now ?? new Date(),
       options,
     );
     if (extraDays && extraDays.length > 0) {
-      multiYearDays = calendarDays
-        ? mergeCalendarDays([extraDays, calendarDays])
+      multiYearDays = base.calendarDays
+        ? mergeCalendarDays([extraDays, base.calendarDays])
         : extraDays;
     }
   }
 
   return {
-    calendarDays,
+    calendarDays: base.calendarDays,
     multiYearDays,
-    graphqlRepos,
-    totalPublicOwnedRepos,
-    commitRepos,
-    extras,
-    repoCandidates: [...repoSet],
+    graphqlRepos: base.graphqlRepos,
+    totalPublicOwnedRepos: base.totalPublicOwnedRepos,
+    commitRepos: base.commitRepos,
+    extras: base.extras,
+    repoCandidates: base.repoCandidates,
+    contributionYears: base.years,
+  };
+}
+
+interface CoreSplitOutcome {
+  result: DetailGraphQLResult | null;
+  orgOrUnavailable: boolean;
+  failed: boolean;
+  timedOut: boolean;
+  partialTimedOut: boolean;
+  calendarTimedOut: boolean;
+  portfolioTimedOut: boolean;
+}
+
+async function fetchDetailCoreSplit(
+  handle: string,
+  options: {
+    token?: string;
+    fetchImpl?: FetchLike;
+    timeoutMs?: number;
+  } = {},
+): Promise<CoreSplitOutcome> {
+  const [calRes, portRes] = await Promise.all([
+    runGraphQLPost(CORE_CALENDAR_QUERY, { login: handle }, options),
+    runGraphQLPost(CORE_PORTFOLIO_QUERY, { login: handle }, options),
+  ]);
+
+  const extractUser = (
+    r: { ok: boolean; timedOut: boolean; parsed: GraphQLResponseShape | null },
+  ): { user: GraphQLRawUser | null; rateLimit: GraphQLRateLimit | null; failed: boolean; timedOut: boolean } => {
+    if (!r.ok || !r.parsed) {
+      return { user: null, rateLimit: null, failed: true, timedOut: r.timedOut };
+    }
+    const u = r.parsed.data?.user ?? r.parsed.user ?? null;
+    const rl = r.parsed.data?.rateLimit ?? null;
+    if (!u) {
+      const hasErrors = Array.isArray(r.parsed.errors) && r.parsed.errors.length > 0;
+      return { user: null, rateLimit: rl, failed: hasErrors, timedOut: r.timedOut };
+    }
+    return { user: u, rateLimit: rl, failed: false, timedOut: false };
+  };
+
+  const cal = extractUser(calRes);
+  const port = extractUser(portRes);
+
+  if (!cal.user && !port.user) {
+    const anyFailed = cal.failed || port.failed;
+    const anyTimedOut = cal.timedOut || port.timedOut;
+    return {
+      result: null,
+      orgOrUnavailable: !anyFailed && !anyTimedOut,
+      failed: anyFailed || anyTimedOut,
+      timedOut: anyTimedOut,
+      partialTimedOut: false,
+      calendarTimedOut: cal.timedOut,
+      portfolioTimedOut: port.timedOut,
+    };
+  }
+
+  const mergedUser: GraphQLRawUser = {
+    ...(port.user ?? {}),
+    ...(cal.user ?? {}),
+    id: port.user?.id ?? cal.user?.id,
+    contributionsCollection:
+      cal.user?.contributionsCollection ??
+      port.user?.contributionsCollection ??
+      null,
+  };
+  const rateLimit = port.rateLimit ?? cal.rateLimit ?? null;
+  const built = buildGraphQLResultFromUser(mergedUser, rateLimit);
+
+  return {
+    result: {
+      calendarDays: built.calendarDays,
+      multiYearDays: null,
+      graphqlRepos: built.graphqlRepos,
+      totalPublicOwnedRepos: built.totalPublicOwnedRepos,
+      commitRepos: built.commitRepos,
+      extras: built.extras,
+      repoCandidates: built.repoCandidates,
+      contributionYears: built.years,
+    },
+    orgOrUnavailable: false,
+    failed: false,
+    timedOut: false,
+    partialTimedOut: cal.failed || cal.timedOut || port.failed || port.timedOut,
+    calendarTimedOut: cal.timedOut || cal.failed,
+    portfolioTimedOut: port.timedOut || port.failed,
   };
 }
 
@@ -835,8 +1044,8 @@ export async function fetchAuthoredChurn(
         defaultBranchRef {
           target {
             ... on Commit {
-              history(first: 40, author: { id: $authorId }) {
-                totalCount
+              history(first: 25, author: { id: $authorId }) {
+                pageInfo { hasNextPage }
                 nodes {
                   additions
                   deletions
@@ -876,6 +1085,7 @@ export async function fetchAuthoredChurn(
         target?: {
           history?: {
             totalCount?: number;
+            pageInfo?: { hasNextPage?: boolean };
             nodes?: Array<{ additions?: number; deletions?: number } | null>;
           };
         } | null;
@@ -898,7 +1108,10 @@ export async function fetchAuthoredChurn(
     if (nodes.length === 0) continue;
     reposSampled++;
     commitsSampled += nodes.length;
-    if ((history.totalCount ?? 0) > nodes.length) {
+    if (
+      Boolean(history.pageInfo?.hasNextPage) ||
+      (history.totalCount ?? 0) > nodes.length
+    ) {
       truncated = true;
     }
     for (const c of nodes) {
@@ -1128,15 +1341,7 @@ export async function handleDetailRequest(
 
   if (mode === 'core') {
     const now = options.now ?? new Date();
-    const gql = wantFallback
-      ? null
-      : await fetchDetailGraphQL(handle, {
-          token: options.token,
-          fetchImpl: options.fetchImpl,
-          now,
-          timeoutMs: options.graphqlTimeoutMs,
-        });
-    if (!gql) {
+    if (wantFallback) {
       const body: DetailCoreResponseBody = {
         handle,
         orgOrUnavailable: true,
@@ -1149,6 +1354,7 @@ export async function handleDetailRequest(
         codeVolume: null,
         extras: null,
         repoCandidates: [],
+        contributionYears: [],
         nodeId: null,
         rateLimit: null,
       };
@@ -1161,6 +1367,58 @@ export async function handleDetailRequest(
       });
     }
 
+    const outcome = await fetchDetailCoreSplit(handle, {
+      token: options.token,
+      fetchImpl: options.fetchImpl,
+      timeoutMs: options.graphqlTimeoutMs,
+    });
+
+    if (!outcome.result) {
+      if (outcome.failed || outcome.timedOut) {
+        return new Response(
+          JSON.stringify({
+            error: outcome.timedOut
+              ? 'GitHub GraphQL timed out — try again.'
+              : 'GitHub GraphQL unavailable — try again.',
+            timedOut: outcome.timedOut,
+            handle,
+          }),
+          {
+            status: outcome.timedOut ? 504 : 502,
+            headers: {
+              'Content-Type': 'application/json; charset=utf-8',
+              'Cache-Control': 'no-store',
+            },
+          },
+        );
+      }
+
+      const body: DetailCoreResponseBody = {
+        handle,
+        orgOrUnavailable: outcome.orgOrUnavailable,
+        calendar: null,
+        calendarUnit: 'contributions',
+        languageMetrics: [],
+        quarterlyActivity: [],
+        topStarredExtended: [],
+        topCommittedRepos: [],
+        codeVolume: null,
+        extras: null,
+        repoCandidates: [],
+        contributionYears: [],
+        nodeId: null,
+        rateLimit: null,
+      };
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': CACHE_CONTROL_PARTIAL,
+        },
+      });
+    }
+
+    const gql = outcome.result;
     const cal = buildDetailReport(
       {
         user: {
@@ -1186,6 +1444,9 @@ export async function handleDetailRequest(
 
     const body: DetailCoreResponseBody = {
       handle,
+      partialTimedOut: outcome.partialTimedOut || undefined,
+      calendarTimedOut: outcome.calendarTimedOut || undefined,
+      portfolioTimedOut: outcome.portfolioTimedOut || undefined,
       calendar: cal.calendar,
       calendarUnit: 'contributions',
       languageMetrics: cal.languageMetrics ?? [],
@@ -1195,6 +1456,7 @@ export async function handleDetailRequest(
       codeVolume: cal.codeVolume ?? null,
       extras: cal.extras ?? null,
       repoCandidates: gql.repoCandidates,
+      contributionYears: gql.contributionYears ?? [],
       nodeId: gql.extras?.nodeId ?? null,
       rateLimit: gql.extras?.rateLimit ?? null,
     };
@@ -1202,20 +1464,34 @@ export async function handleDetailRequest(
       status: 200,
       headers: {
         'Content-Type': 'application/json; charset=utf-8',
-        'Cache-Control': gql.calendarDays ? CACHE_CONTROL_COMPLETE : CACHE_CONTROL_PARTIAL,
+        'Cache-Control': outcome.partialTimedOut
+          ? 'no-store'
+          : gql.calendarDays || cal.codeVolume
+            ? CACHE_CONTROL_COMPLETE
+            : CACHE_CONTROL_PARTIAL,
       },
     });
   }
 
   if (mode === 'churn') {
+    const now = options.now ?? new Date();
     const nodeId = url.searchParams.get('nodeId');
     const rawRepos = url.searchParams.get('repos') ?? '';
     const repoCandidates = rawRepos
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
-    const churn = wantFallback
-      ? {
+    const wantEnrich = url.searchParams.get('enrich') === '1';
+    const rawYears = url.searchParams.get('years') ?? '';
+    const targetYears = rawYears
+      .split(',')
+      .map((s) => Number.parseInt(s.trim(), 10))
+      .filter((y) => Number.isFinite(y) && y >= 2005);
+
+    if (wantFallback) {
+      const body: DetailChurnResponseBody = {
+        handle,
+        churn: {
           additions: 0,
           deletions: 0,
           netLines: 0,
@@ -1224,26 +1500,105 @@ export async function handleDetailRequest(
           truncated: false,
           timedOut: false,
           skippedQuota: false,
+        },
+        timedOut: false,
+        skippedQuota: false,
+      };
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': CACHE_CONTROL_COMPLETE,
+        },
+      });
+    }
+
+    const enrichOpts = {
+      token: options.token,
+      fetchImpl: options.fetchImpl,
+      timeoutMs: options.churnTimeoutMs ?? CHURN_TIMEOUT_MS,
+    };
+
+    const [churnOutcome, commitReposOutcome, contribToOutcome, multiYearOutcome] =
+      await Promise.all([
+        repoCandidates.length > 0 || !nodeId
+          ? fetchAuthoredChurn(handle, {
+              nodeId,
+              repoCandidates,
+              token: options.token,
+              fetchImpl: options.fetchImpl,
+              timeoutMs: options.churnTimeoutMs,
+            })
+          : Promise.resolve({
+              additions: 0,
+              deletions: 0,
+              netLines: 0,
+              commitsSampled: 0,
+              reposSampled: 0,
+              truncated: false,
+              timedOut: false,
+              skippedQuota: false,
+            }),
+        wantEnrich
+          ? runGraphQLPost(STAGE2_COMMIT_REPOS_QUERY, { login: handle }, enrichOpts)
+          : Promise.resolve(null),
+        wantEnrich
+          ? runGraphQLPost(STAGE2_CONTRIBUTED_TO_QUERY, { login: handle }, enrichOpts)
+          : Promise.resolve(null),
+        wantEnrich && targetYears.length > 0
+          ? fetchMultiYearCalendarDays(handle, targetYears, now, enrichOpts)
+          : Promise.resolve(null),
+      ]);
+
+    const commitRepos =
+      commitReposOutcome?.ok && commitReposOutcome.parsed
+        ? (commitReposOutcome.parsed.data?.user?.contributionsCollection
+            ?.commitContributionsByRepository ?? null)
+        : null;
+    const topCommittedRepos = commitRepos
+      ? buildTopCommittedRepos(commitRepos, 5)
+      : undefined;
+    const quarterlyActivity =
+      multiYearOutcome && multiYearOutcome.length > 0
+        ? buildQuarterlyActivity(multiYearOutcome)
+        : undefined;
+    const contribUser =
+      contribToOutcome?.ok && contribToOutcome.parsed
+        ? contribToOutcome.parsed.data?.user?.repositoriesContributedTo ?? null
+        : null;
+    const contributedTo: GraphQLExtras['contributedTo'] | undefined = contribUser
+      ? {
+          totalCount: contribUser.totalCount ?? 0,
+          nodes: (contribUser.nodes ?? [])
+            .filter((n): n is NonNullable<typeof n> => Boolean(n && n.nameWithOwner))
+            .map((n) => ({
+              nameWithOwner: n.nameWithOwner!,
+              stargazerCount: n.stargazerCount ?? 0,
+              primaryLanguage: n.primaryLanguage?.name ?? null,
+            })),
         }
-      : await fetchAuthoredChurn(handle, {
-          nodeId,
-          repoCandidates,
-          token: options.token,
-          fetchImpl: options.fetchImpl,
-          timeoutMs: options.churnTimeoutMs,
-        });
+      : undefined;
+
     const body: DetailChurnResponseBody = {
       handle,
-      churn,
-      timedOut: Boolean(churn.timedOut),
-      skippedQuota: Boolean(churn.skippedQuota),
+      churn: churnOutcome,
+      timedOut: Boolean(churnOutcome.timedOut),
+      skippedQuota: Boolean(churnOutcome.skippedQuota),
+      ...(quarterlyActivity && quarterlyActivity.length > 0
+        ? { quarterlyActivity }
+        : {}),
+      ...(topCommittedRepos && topCommittedRepos.length > 0
+        ? { topCommittedRepos }
+        : {}),
+      ...(commitRepos && commitRepos.length > 0 ? { commitRepos } : {}),
+      ...(contributedTo ? { contributedTo } : {}),
     };
     return new Response(JSON.stringify(body), {
       status: 200,
       headers: {
         'Content-Type': 'application/json; charset=utf-8',
         'Cache-Control':
-          churn.timedOut || churn.skippedQuota
+          churnOutcome.timedOut || churnOutcome.skippedQuota
             ? 'no-store'
             : CACHE_CONTROL_COMPLETE,
       },
@@ -1283,17 +1638,13 @@ export default async function handler(
   const host = nodeReq.headers.host ?? 'localhost';
   const rawUrl = nodeReq.url ?? '/';
   const fullUrl = new URL(rawUrl, `https://${host}`);
-  if (!fullUrl.searchParams.has('u') && nodeReq.query?.u) {
-    const qVal = Array.isArray(nodeReq.query.u)
-      ? nodeReq.query.u[0]
-      : nodeReq.query.u;
-    if (qVal) fullUrl.searchParams.set('u', qVal);
-  }
-  if (!fullUrl.searchParams.has('fallback') && nodeReq.query?.fallback) {
-    const fVal = Array.isArray(nodeReq.query.fallback)
-      ? nodeReq.query.fallback[0]
-      : nodeReq.query.fallback;
-    if (fVal) fullUrl.searchParams.set('fallback', fVal);
+  for (const param of ['u', 'fallback', 'mode', 'nodeId', 'repos', 'years', 'enrich'] as const) {
+    if (!fullUrl.searchParams.has(param) && nodeReq.query?.[param]) {
+      const qVal = Array.isArray(nodeReq.query[param])
+        ? nodeReq.query[param]?.[0]
+        : nodeReq.query[param];
+      if (qVal) fullUrl.searchParams.set(param, qVal);
+    }
   }
 
   const webResp = await handleDetailRequest(new Request(fullUrl.toString()));

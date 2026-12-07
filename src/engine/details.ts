@@ -573,6 +573,52 @@ export function buildLanguageMetrics(
   return slices;
 }
 
+/** Merges Stage 2 commit-by-repo counts into Stage 1 language metrics without refetching repos. */
+export function mergeCommitCountsIntoLanguageMetrics(
+  existing: LanguageMetricSlice[],
+  commitRepos: GraphQLCommitRepoSlice[] | null | undefined,
+): LanguageMetricSlice[] {
+  if (!commitRepos || commitRepos.length === 0) return existing;
+  const byLang = new Map<string, number>();
+  let totalCommits = 0;
+  for (const c of commitRepos) {
+    const count = Math.max(0, c.contributions?.totalCount ?? 0);
+    if (count <= 0) continue;
+    const lang = c.repository?.primaryLanguage?.name ?? 'Unlabelled';
+    byLang.set(lang, (byLang.get(lang) ?? 0) + count);
+    totalCommits += count;
+  }
+  if (totalCommits === 0) return existing;
+
+  if (existing.length === 0) {
+    return buildLanguageMetrics([], commitRepos);
+  }
+
+  let matchedSum = 0;
+  const updated = existing.map((slice) => {
+    if (slice.language === 'Other') return slice;
+    const commits = byLang.get(slice.language) ?? 0;
+    matchedSum += commits;
+    return {
+      ...slice,
+      commits,
+      commitShare: ratio(commits, totalCommits),
+    };
+  });
+
+  const otherIdx = updated.findIndex((s) => s.language === 'Other');
+  if (otherIdx >= 0 && totalCommits > matchedSum) {
+    const otherCommits = totalCommits - matchedSum;
+    const prev = updated[otherIdx]!;
+    updated[otherIdx] = {
+      ...prev,
+      commits: otherCommits,
+      commitShare: ratio(otherCommits, totalCommits),
+    };
+  }
+  return updated;
+}
+
 export function buildTopCommittedRepos(
   commitRepos: GraphQLCommitRepoSlice[] | null | undefined,
   maxItems = 5,

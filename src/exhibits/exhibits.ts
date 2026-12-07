@@ -2,9 +2,11 @@ import type { VerdictReport } from '../engine/charges.js';
 import {
   buildDetailReport,
   detailInputFromBundle,
+  mergeCommitCountsIntoLanguageMetrics,
   type AuthoredChurnReport,
   type BundleLike,
   type CodeVolumeExhibit,
+  type GraphQLCommitRepoSlice,
   type GraphQLExtras,
   type GraphQLRateLimit,
   type LanguageMetricSlice,
@@ -45,10 +47,12 @@ interface CorePayload {
   dossierPatch: Partial<ExhibitDossier>;
   nodeId: string | null;
   repoCandidates: string[];
+  contributionYears: number[];
   rateLimit: GraphQLRateLimit | null;
   orgOrUnavailable: boolean;
   fromFallback?: boolean;
   timedOut?: boolean;
+  partialTimedOut?: boolean;
 }
 
 type CoreFetchResult =
@@ -60,6 +64,10 @@ interface ChurnFetchResult {
   churn: AuthoredChurnReport | null;
   timedOut: boolean;
   skippedQuota: boolean;
+  quarterlyActivity?: QuarterlyPoint[];
+  topCommittedRepos?: TopCommittedRepo[];
+  commitRepos?: GraphQLCommitRepoSlice[];
+  contributedTo?: GraphQLExtras['contributedTo'];
 }
 
 const TAB_LABELS: Record<ExhibitId, string> = {
@@ -72,7 +80,7 @@ const TAB_LABELS: Record<ExhibitId, string> = {
   G: 'G · CODE VOLUME',
 };
 
-const STAGE_TIMEOUT_MS = 9_500;
+const STAGE_TIMEOUT_MS = 12_000;
 const sessionCoreCache = new Map<string, Promise<CoreFetchResult>>();
 const sessionChurnCache = new Map<string, Promise<ChurnFetchResult>>();
 
@@ -218,6 +226,7 @@ function fetchCoreOnce(
             dossierPatch: full,
             nodeId: full.extras?.nodeId ?? null,
             repoCandidates: [],
+            contributionYears: [],
             rateLimit: full.extras?.rateLimit ?? null,
             orgOrUnavailable: false,
           };
@@ -226,6 +235,7 @@ function fetchCoreOnce(
         const core = json as unknown as {
           handle: string;
           orgOrUnavailable?: boolean;
+          partialTimedOut?: boolean;
           calendar: ExhibitDossier['calendar'];
           languageMetrics?: LanguageMetricSlice[];
           quarterlyActivity?: QuarterlyPoint[];
@@ -234,6 +244,7 @@ function fetchCoreOnce(
           codeVolume?: CodeVolumeExhibit | null;
           extras?: GraphQLExtras | null;
           repoCandidates?: string[];
+          contributionYears?: number[];
           nodeId?: string | null;
           rateLimit?: GraphQLRateLimit | null;
         };
@@ -263,12 +274,16 @@ function fetchCoreOnce(
           repoCandidates: Array.isArray(core.repoCandidates)
             ? core.repoCandidates
             : [],
+          contributionYears: Array.isArray(core.contributionYears)
+            ? core.contributionYears
+            : [],
           rateLimit: core.rateLimit ?? null,
           orgOrUnavailable: Boolean(core.orgOrUnavailable),
+          partialTimedOut: Boolean(core.partialTimedOut),
         };
       }
 
-      if (res.status === 403 || res.status >= 500) {
+      if ((res.status === 403 || res.status >= 500) && !hasLocalBundle) {
         const fallbackBundle = getPresetBundle(handle);
         if (fallbackBundle) {
           const d = buildLocalStageZeroDossier(verdict, fallbackBundle, true);
@@ -278,6 +293,7 @@ function fetchCoreOnce(
               dossierPatch: d,
               nodeId: null,
               repoCandidates: [],
+              contributionYears: [],
               rateLimit: null,
               orgOrUnavailable: false,
               fromFallback: true,
@@ -286,13 +302,17 @@ function fetchCoreOnce(
         }
       }
 
+      const timedOut =
+        res.status === 504 ||
+        res.status === 408 ||
+        Boolean(json && json.timedOut === true);
       const msg =
         (json && typeof json.error === 'string' && json.error) ||
         'Could not retrieve archived exhibits.';
       return {
         kind: 'error',
         message: msg,
-        timedOut: res.status === 504 || res.status === 408,
+        timedOut,
       };
     } catch (err) {
       const timedOut = isTimeoutLike(err);
@@ -305,6 +325,7 @@ function fetchCoreOnce(
             dossierPatch: d,
             nodeId: null,
             repoCandidates: [],
+            contributionYears: [],
             rateLimit: null,
             orgOrUnavailable: false,
             fromFallback: true,
@@ -323,7 +344,7 @@ function fetchCoreOnce(
 
   sessionCoreCache.set(key, task);
   task.then((res) => {
-    if (res.kind === 'error') {
+    if (res.kind === 'error' || (res.kind === 'ok' && res.partialTimedOut)) {
       sessionCoreCache.delete(key);
     }
   });
@@ -334,6 +355,7 @@ function fetchChurnOnce(
   handle: string,
   nodeId: string,
   repoCandidates: string[],
+  contributionYears: number[],
   forceRetry = false,
 ): Promise<ChurnFetchResult> {
   const key = normalizeKey(handle);
@@ -346,8 +368,14 @@ function fetchChurnOnce(
     u: handle,
     mode: 'churn',
     nodeId,
-    repos: repoCandidates.slice(0, 8).join(','),
+    enrich: '1',
   });
+  if (repoCandidates.length > 0) {
+    params.set('repos', repoCandidates.slice(0, 8).join(','));
+  }
+  if (contributionYears.length > 0) {
+    params.set('years', contributionYears.slice(0, 8).join(','));
+  }
 
   const task = (async (): Promise<ChurnFetchResult> => {
     try {
@@ -370,11 +398,25 @@ function fetchChurnOnce(
         churn?: AuthoredChurnReport | null;
         timedOut?: boolean;
         skippedQuota?: boolean;
+        quarterlyActivity?: QuarterlyPoint[];
+        topCommittedRepos?: TopCommittedRepo[];
+        commitRepos?: GraphQLCommitRepoSlice[];
+        contributedTo?: GraphQLExtras['contributedTo'];
       };
       return {
         churn: json.churn ?? null,
         timedOut: Boolean(json.timedOut || json.churn?.timedOut),
         skippedQuota: Boolean(json.skippedQuota || json.churn?.skippedQuota),
+        ...(json.quarterlyActivity && json.quarterlyActivity.length > 0
+          ? { quarterlyActivity: json.quarterlyActivity }
+          : {}),
+        ...(json.topCommittedRepos && json.topCommittedRepos.length > 0
+          ? { topCommittedRepos: json.topCommittedRepos }
+          : {}),
+        ...(json.commitRepos && json.commitRepos.length > 0
+          ? { commitRepos: json.commitRepos }
+          : {}),
+        ...(json.contributedTo ? { contributedTo: json.contributedTo } : {}),
       };
     } catch (err) {
       return {
@@ -810,7 +852,8 @@ export async function openExhibitsCaseFile(
   let retryMode: 'core' | 'churn' | null = null;
 
   const runStage2Churn = async (core: CorePayload, forceRetry = false) => {
-    if (!core.nodeId || core.repoCandidates.length === 0) return;
+    if (!core.nodeId) return;
+    if (core.repoCandidates.length === 0 && core.contributionYears.length === 0) return;
     if (core.rateLimit && core.rateLimit.remaining < 250) {
       dossier = { ...dossier, loadingChurn: false, churnSkippedQuota: true };
       updateActiveExhibit();
@@ -818,23 +861,41 @@ export async function openExhibitsCaseFile(
     }
 
     dossier = { ...dossier, loadingChurn: true, churnTimedOut: false };
-    setStageStatus(true, 'SCANNING RECENT DIFFS...');
+    setStageStatus(true, 'SCANNING DIFFS & HISTORY...');
     updateActiveExhibit();
 
     const churnRes = await fetchChurnOnce(
       verdict.handle,
       core.nodeId,
       core.repoCandidates,
+      core.contributionYears,
       forceRetry,
     );
     if (!isCurrent()) return;
 
+    const mergedLanguageMetrics =
+      churnRes.commitRepos && dossier.languageMetrics
+        ? mergeCommitCountsIntoLanguageMetrics(
+            dossier.languageMetrics,
+            churnRes.commitRepos,
+          )
+        : dossier.languageMetrics;
+
+    const mergedExtras =
+      churnRes.contributedTo && dossier.extras
+        ? { ...dossier.extras, contributedTo: churnRes.contributedTo }
+        : dossier.extras;
+
     if (churnRes.timedOut) {
-      retryMode = 'churn';
+      retryMode = core.partialTimedOut ? 'core' : 'churn';
       dossier = {
         ...dossier,
         loadingChurn: false,
         churnTimedOut: true,
+        ...(mergedLanguageMetrics ? { languageMetrics: mergedLanguageMetrics } : {}),
+        ...(churnRes.quarterlyActivity ? { quarterlyActivity: churnRes.quarterlyActivity } : {}),
+        ...(churnRes.topCommittedRepos ? { topCommittedRepos: churnRes.topCommittedRepos } : {}),
+        ...(mergedExtras ? { extras: mergedExtras } : {}),
         codeVolume: dossier.codeVolume
           ? { ...dossier.codeVolume, authoredChurn: churnRes.churn }
           : dossier.codeVolume,
@@ -849,12 +910,21 @@ export async function openExhibitsCaseFile(
       loadingChurn: false,
       churnTimedOut: false,
       churnSkippedQuota: churnRes.skippedQuota,
+      ...(mergedLanguageMetrics ? { languageMetrics: mergedLanguageMetrics } : {}),
+      ...(churnRes.quarterlyActivity ? { quarterlyActivity: churnRes.quarterlyActivity } : {}),
+      ...(churnRes.topCommittedRepos ? { topCommittedRepos: churnRes.topCommittedRepos } : {}),
+      ...(mergedExtras ? { extras: mergedExtras } : {}),
       codeVolume: dossier.codeVolume
         ? { ...dossier.codeVolume, authoredChurn: churnRes.churn }
         : dossier.codeVolume,
     };
-    retryMode = null;
-    setStageStatus(false, '');
+    if (core.partialTimedOut) {
+      retryMode = 'core';
+      setStageStatus(false, 'PARTIAL LEDGER — SOME DATA TIMED OUT', true);
+    } else {
+      retryMode = null;
+      setStageStatus(false, '');
+    }
     updateActiveExhibit();
   };
 
@@ -904,8 +974,14 @@ export async function openExhibitsCaseFile(
     lastCorePayload = coreRes;
     updateActiveExhibit();
 
-    if (coreRes.nodeId && coreRes.repoCandidates.length > 0) {
+    if (
+      coreRes.nodeId &&
+      (coreRes.repoCandidates.length > 0 || coreRes.contributionYears.length > 0)
+    ) {
       await runStage2Churn(coreRes, forceRetry);
+    } else if (coreRes.partialTimedOut) {
+      retryMode = 'core';
+      setStageStatus(false, 'PARTIAL LEDGER — SOME DATA TIMED OUT', true);
     } else {
       setStageStatus(false, coreRes.fromFallback ? 'ARCHIVED DOSSIER' : '');
     }
