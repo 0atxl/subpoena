@@ -55,6 +55,121 @@ export interface CalendarDay {
   count: number;
 }
 
+export interface GraphQLRepoNode {
+  name: string;
+  nameWithOwner?: string;
+  fork?: boolean;
+  isArchived?: boolean;
+  stargazerCount: number;
+  forkCount?: number;
+  diskUsage?: number;
+  createdAt?: string;
+  pushedAt?: string | null;
+  licenseInfo?: { spdxId?: string | null; name?: string | null } | null;
+  primaryLanguage?: { name: string } | null;
+  languages?: {
+    totalSize?: number;
+    edges?: Array<{
+      size: number;
+      node?: { name?: string | null; color?: string | null } | null;
+    }>;
+  } | null;
+}
+
+export interface GraphQLCommitRepoSlice {
+  repository: {
+    name: string;
+    nameWithOwner?: string;
+    isPrivate?: boolean;
+    stargazerCount?: number;
+    primaryLanguage?: { name: string } | null;
+  };
+  contributions: { totalCount: number };
+}
+
+export interface GraphQLWorkMix {
+  commits: number;
+  prs: number;
+  reviews: number;
+  issues: number;
+  reposCreated: number;
+  restrictedPrivate: number;
+}
+
+export interface GraphQLRateLimit {
+  limit: number;
+  remaining: number;
+  cost: number;
+  resetAt: string;
+}
+
+export interface GraphQLExtras {
+  nodeId?: string;
+  name?: string | null;
+  bio?: string | null;
+  company?: string | null;
+  location?: string | null;
+  websiteUrl?: string | null;
+  twitterUsername?: string | null;
+  status?: {
+    emoji?: string | null;
+    message?: string | null;
+    indicatesLimitedAvailability?: boolean;
+  } | null;
+  followersCount?: number;
+  followingCount?: number;
+  starredCount?: number;
+  gistsCount?: number;
+  sponsorsCount?: number;
+  sponsoringCount?: number;
+  socialAccounts?: Array<{ provider: string; url: string }>;
+  organizations?: {
+    totalCount: number;
+    nodes: Array<{ login: string; name?: string | null }>;
+  };
+  pinnedItems?: Array<{
+    name: string;
+    nameWithOwner?: string;
+    stargazerCount: number;
+    primaryLanguage?: string | null;
+  }>;
+  contributedTo?: {
+    totalCount: number;
+    nodes: Array<{
+      nameWithOwner: string;
+      stargazerCount: number;
+      primaryLanguage?: string | null;
+    }>;
+  };
+  pullRequests?: {
+    totalCount: number;
+    mergedCount: number;
+    openCount: number;
+    closedCount: number;
+    recentAdditions: number;
+    recentDeletions: number;
+    recentCount: number;
+  };
+  issues?: {
+    totalCount: number;
+    openCount: number;
+    closedCount: number;
+  };
+  workMix?: GraphQLWorkMix;
+  rateLimit?: GraphQLRateLimit | null;
+}
+
+export interface AuthoredChurnReport {
+  additions: number;
+  deletions: number;
+  netLines: number;
+  commitsSampled: number;
+  reposSampled: number;
+  truncated: boolean;
+  timedOut?: boolean;
+  skippedQuota?: boolean;
+}
+
 export interface DetailInput {
   user: DetailUser;
   repos: DetailRepo[];
@@ -62,6 +177,12 @@ export interface DetailInput {
   events: DetailEvent[] | null;
   searchIncomplete?: boolean;
   calendarDays?: CalendarDay[] | null;
+  multiYearDays?: CalendarDay[] | null;
+  graphqlRepos?: GraphQLRepoNode[] | null;
+  graphqlTotalPublicOwnedRepos?: number | null;
+  commitRepos?: GraphQLCommitRepoSlice[] | null;
+  extras?: GraphQLExtras | null;
+  authoredChurn?: AuthoredChurnReport | null;
   now?: Date | undefined; // inject for tests
 }
 
@@ -102,6 +223,57 @@ export interface LanguageSlice {
   language: string;
   repos: number;
   share: number;
+}
+
+export interface LanguageMetricSlice {
+  language: string;
+  repos: number;
+  repoShare: number;
+  stars: number;
+  starShare: number;
+  commits: number;
+  commitShare: number;
+  bytes: number;
+  estimatedLoc: number;
+  byteShare: number;
+}
+
+export interface QuarterlyPoint {
+  quarter: string; // YYYY-Q1..Q4
+  count: number;
+}
+
+export interface TopCommittedRepo {
+  name: string;
+  commits: number;
+  language: string | null;
+  stars: number;
+}
+
+export interface CodeVolumeLanguageSlice {
+  language: string;
+  bytes: number;
+  estimatedLoc: number;
+  share: number;
+}
+
+export interface CodeVolumeRepoSlice {
+  name: string;
+  bytes: number;
+  estimatedLoc: number;
+  primaryLanguage: string | null;
+}
+
+export interface CodeVolumeExhibit {
+  estimatedTotalLoc: number;
+  totalBytes: number;
+  totalDiskKb: number;
+  inspectedRepos: number;
+  totalPublicOwnedRepos: number;
+  truncated: boolean;
+  byLanguage: CodeVolumeLanguageSlice[];
+  largestRepos: CodeVolumeRepoSlice[];
+  authoredChurn: AuthoredChurnReport | null;
 }
 
 export interface RepoShapeExhibit {
@@ -147,6 +319,12 @@ export interface DetailReport {
   punchCard: PunchCardExhibit | null;
   years: YearsExhibit;
   languages: LanguageSlice[];
+  languageMetrics?: LanguageMetricSlice[];
+  quarterlyActivity?: QuarterlyPoint[];
+  topStarredExtended?: { name: string; stars: number; language: string | null }[];
+  topCommittedRepos?: TopCommittedRepo[];
+  codeVolume?: CodeVolumeExhibit | null;
+  extras?: GraphQLExtras | null;
   repoShape: RepoShapeExhibit;
   radar: RadarAxis[];
 }
@@ -185,6 +363,347 @@ function ratio(num: number, den: number) {
 
 function dow(date: string) {
   return new Date(`${date}T00:00:00Z`).getUTCDay();
+}
+
+const BYTES_PER_LINE_BY_LANG: Record<string, number> = {
+  python: 32,
+  ruby: 32,
+  lua: 32,
+  shell: 32,
+  bash: 32,
+  sh: 32,
+  c: 36,
+  'c++': 36,
+  cpp: 36,
+  rust: 38,
+  go: 38,
+  javascript: 38,
+  typescript: 38,
+  tsx: 38,
+  jsx: 38,
+  zig: 38,
+  swift: 38,
+  kotlin: 38,
+  dart: 38,
+  java: 42,
+  'c#': 42,
+  csharp: 42,
+  scala: 42,
+  php: 42,
+  html: 46,
+  css: 46,
+  scss: 46,
+  vue: 46,
+  svelte: 46,
+  json: 46,
+  yaml: 46,
+  toml: 46,
+  markdown: 48,
+};
+
+export function estimateLocFromBytes(bytes: number, language?: string | null): number {
+  if (!Number.isFinite(bytes) || bytes <= 0) return 0;
+  const key = (language ?? '').trim().toLowerCase();
+  const divisor = BYTES_PER_LINE_BY_LANG[key] ?? 40;
+  return Math.max(1, Math.round(bytes / divisor));
+}
+
+export function buildQuarterlyActivity(
+  days: CalendarDay[] | null | undefined,
+  maxQuarters = 24,
+): QuarterlyPoint[] {
+  if (!days || days.length === 0) return [];
+  const byQuarter = new Map<string, number>();
+  for (const d of days) {
+    if (!d.date || d.date.length < 7) continue;
+    const yr = Number.parseInt(d.date.slice(0, 4), 10);
+    const mo = Number.parseInt(d.date.slice(5, 7), 10);
+    if (!Number.isFinite(yr) || !Number.isFinite(mo) || mo < 1 || mo > 12) continue;
+    const q = Math.ceil(mo / 3);
+    const key = `${yr}-Q${q}`;
+    byQuarter.set(key, (byQuarter.get(key) ?? 0) + Math.max(0, d.count));
+  }
+  if (byQuarter.size === 0) return [];
+
+  const keys = [...byQuarter.keys()].sort();
+  const parseIdx = (k: string): number => {
+    const yr = Number.parseInt(k.slice(0, 4), 10);
+    const q = Number.parseInt(k.slice(6, 7), 10);
+    return yr * 4 + (q - 1);
+  };
+  const formatIdx = (idx: number): string => {
+    const yr = Math.floor(idx / 4);
+    const q = (idx % 4) + 1;
+    return `${yr}-Q${q}`;
+  };
+
+  const firstIdx = parseIdx(keys[0]!);
+  const lastIdx = parseIdx(keys[keys.length - 1]!);
+  const startIdx = Math.max(firstIdx, lastIdx - Math.max(1, maxQuarters) + 1);
+  const out: QuarterlyPoint[] = [];
+  for (let idx = startIdx; idx <= lastIdx; idx++) {
+    const qKey = formatIdx(idx);
+    out.push({ quarter: qKey, count: byQuarter.get(qKey) ?? 0 });
+  }
+  return out;
+}
+
+export function buildLanguageMetrics(
+  graphqlRepos: GraphQLRepoNode[] | null | undefined,
+  commitRepos: GraphQLCommitRepoSlice[] | null | undefined,
+): LanguageMetricSlice[] {
+  const hasRepos = Array.isArray(graphqlRepos) && graphqlRepos.length > 0;
+  const hasCommits = Array.isArray(commitRepos) && commitRepos.length > 0;
+  if (!hasRepos && !hasCommits) return [];
+
+  const acc = new Map<
+    string,
+    { repos: number; stars: number; commits: number; bytes: number; estimatedLoc: number }
+  >();
+  const ensure = (lang: string) => {
+    let cur = acc.get(lang);
+    if (!cur) {
+      cur = { repos: 0, stars: 0, commits: 0, bytes: 0, estimatedLoc: 0 };
+      acc.set(lang, cur);
+    }
+    return cur;
+  };
+
+  if (hasRepos) {
+    for (const r of graphqlRepos) {
+      if (r.fork) continue;
+      const primary = r.primaryLanguage?.name ?? 'Unlabelled';
+      const pBucket = ensure(primary);
+      pBucket.repos += 1;
+      pBucket.stars += Math.max(0, r.stargazerCount ?? 0);
+
+      const edges = r.languages?.edges ?? [];
+      let edgeSum = 0;
+      for (const edge of edges) {
+        const name = edge.node?.name?.trim() || primary;
+        const size = Math.max(0, edge.size ?? 0);
+        if (size <= 0) continue;
+        edgeSum += size;
+        const lBucket = ensure(name);
+        lBucket.bytes += size;
+        lBucket.estimatedLoc += estimateLocFromBytes(size, name);
+      }
+      const totalSize = Math.max(0, r.languages?.totalSize ?? 0);
+      if (totalSize > edgeSum) {
+        const rem = totalSize - edgeSum;
+        const oBucket = ensure('Other');
+        oBucket.bytes += rem;
+        oBucket.estimatedLoc += estimateLocFromBytes(rem, 'Other');
+      }
+    }
+  }
+
+  if (hasCommits) {
+    for (const c of commitRepos) {
+      const count = Math.max(0, c.contributions?.totalCount ?? 0);
+      if (count <= 0) continue;
+      const lang = c.repository?.primaryLanguage?.name ?? 'Unlabelled';
+      ensure(lang).commits += count;
+    }
+  }
+
+  let totalRepos = 0;
+  let totalStars = 0;
+  let totalCommits = 0;
+  let totalBytes = 0;
+  for (const v of acc.values()) {
+    totalRepos += v.repos;
+    totalStars += v.stars;
+    totalCommits += v.commits;
+    totalBytes += v.bytes;
+  }
+
+  const sorted = [...acc.entries()].sort((a, b) => {
+    const scoreA = a[1].bytes > 0 ? a[1].bytes : a[1].commits * 1000 + a[1].repos * 100;
+    const scoreB = b[1].bytes > 0 ? b[1].bytes : b[1].commits * 1000 + b[1].repos * 100;
+    return (
+      b[1].bytes - a[1].bytes ||
+      b[1].commits - a[1].commits ||
+      b[1].repos - a[1].repos ||
+      scoreB - scoreA ||
+      (a[0] < b[0] ? -1 : 1)
+    );
+  });
+
+  const primary = sorted.slice(0, 6);
+  const rest = sorted.slice(6);
+  const slices: LanguageMetricSlice[] = primary.map(([language, v]) => ({
+    language,
+    repos: v.repos,
+    repoShare: ratio(v.repos, totalRepos),
+    stars: v.stars,
+    starShare: ratio(v.stars, totalStars),
+    commits: v.commits,
+    commitShare: ratio(v.commits, totalCommits),
+    bytes: v.bytes,
+    estimatedLoc: v.estimatedLoc,
+    byteShare: ratio(v.bytes, totalBytes),
+  }));
+
+  if (rest.length > 0) {
+    const tail = rest.reduce(
+      (s, [, v]) => ({
+        repos: s.repos + v.repos,
+        stars: s.stars + v.stars,
+        commits: s.commits + v.commits,
+        bytes: s.bytes + v.bytes,
+        estimatedLoc: s.estimatedLoc + v.estimatedLoc,
+      }),
+      { repos: 0, stars: 0, commits: 0, bytes: 0, estimatedLoc: 0 },
+    );
+    slices.push({
+      language: 'Other',
+      repos: tail.repos,
+      repoShare: ratio(tail.repos, totalRepos),
+      stars: tail.stars,
+      starShare: ratio(tail.stars, totalStars),
+      commits: tail.commits,
+      commitShare: ratio(tail.commits, totalCommits),
+      bytes: tail.bytes,
+      estimatedLoc: tail.estimatedLoc,
+      byteShare: ratio(tail.bytes, totalBytes),
+    });
+  }
+
+  return slices;
+}
+
+export function buildTopCommittedRepos(
+  commitRepos: GraphQLCommitRepoSlice[] | null | undefined,
+  maxItems = 5,
+): TopCommittedRepo[] {
+  if (!commitRepos || commitRepos.length === 0) return [];
+  const merged = new Map<string, TopCommittedRepo>();
+  for (const item of commitRepos) {
+    const repoName = item.repository?.nameWithOwner || item.repository?.name;
+    const commits = Math.max(0, item.contributions?.totalCount ?? 0);
+    if (!repoName || commits <= 0) continue;
+    const displayName = item.repository?.isPrivate ? 'private/repo' : repoName;
+    const existing = merged.get(displayName);
+    if (existing) {
+      existing.commits += commits;
+    } else {
+      merged.set(displayName, {
+        name: displayName,
+        commits,
+        language: item.repository?.primaryLanguage?.name ?? null,
+        stars: Math.max(0, item.repository?.stargazerCount ?? 0),
+      });
+    }
+  }
+  return [...merged.values()]
+    .sort((a, b) => b.commits - a.commits || (a.name < b.name ? -1 : 1))
+    .slice(0, maxItems);
+}
+
+export function buildCodeVolume(
+  graphqlRepos: GraphQLRepoNode[] | null | undefined,
+  totalPublicOwnedRepos?: number | null,
+  authoredChurn?: AuthoredChurnReport | null,
+): CodeVolumeExhibit | null {
+  const owned = (graphqlRepos ?? []).filter((r) => !r.fork);
+  if (owned.length === 0 && !authoredChurn) return null;
+
+  const langBytes = new Map<string, { bytes: number; loc: number }>();
+  const repoSizes: CodeVolumeRepoSlice[] = [];
+  let totalBytes = 0;
+  let estimatedTotalLoc = 0;
+  let totalDiskKb = 0;
+
+  for (const r of owned) {
+    totalDiskKb += Math.max(0, r.diskUsage ?? 0);
+    const edges = r.languages?.edges ?? [];
+    const totalRepoBytes = Math.max(
+      0,
+      r.languages?.totalSize ?? edges.reduce((s, e) => s + Math.max(0, e.size ?? 0), 0),
+    );
+    let repoLoc = 0;
+    let edgeSum = 0;
+
+    for (const edge of edges) {
+      const sz = Math.max(0, edge.size ?? 0);
+      if (sz <= 0) continue;
+      edgeSum += sz;
+      const lang = edge.node?.name?.trim() || r.primaryLanguage?.name || 'Unlabelled';
+      const loc = estimateLocFromBytes(sz, lang);
+      repoLoc += loc;
+      const cur = langBytes.get(lang) ?? { bytes: 0, loc: 0 };
+      cur.bytes += sz;
+      cur.loc += loc;
+      langBytes.set(lang, cur);
+    }
+
+    if (totalRepoBytes > edgeSum) {
+      const rem = totalRepoBytes - edgeSum;
+      const fallbackLang = r.primaryLanguage?.name ?? 'Other';
+      const loc = estimateLocFromBytes(rem, fallbackLang);
+      repoLoc += loc;
+      const cur = langBytes.get(fallbackLang) ?? { bytes: 0, loc: 0 };
+      cur.bytes += rem;
+      cur.loc += loc;
+      langBytes.set(fallbackLang, cur);
+    }
+
+    totalBytes += totalRepoBytes;
+    estimatedTotalLoc += repoLoc;
+    if (totalRepoBytes > 0) {
+      repoSizes.push({
+        name: r.name,
+        bytes: totalRepoBytes,
+        estimatedLoc: repoLoc,
+        primaryLanguage: r.primaryLanguage?.name ?? null,
+      });
+    }
+  }
+
+  if (totalBytes === 0 && !authoredChurn) return null;
+
+  const sortedLangs = [...langBytes.entries()].sort(
+    (a, b) => b[1].bytes - a[1].bytes || (a[0] < b[0] ? -1 : 1),
+  );
+  const topLangs = sortedLangs.slice(0, 6);
+  const restLangs = sortedLangs.slice(6);
+  const byLanguage: CodeVolumeLanguageSlice[] = topLangs.map(([language, v]) => ({
+    language,
+    bytes: v.bytes,
+    estimatedLoc: v.loc,
+    share: ratio(v.bytes, totalBytes),
+  }));
+  if (restLangs.length > 0) {
+    const restSum = restLangs.reduce(
+      (s, [, v]) => ({ bytes: s.bytes + v.bytes, loc: s.loc + v.loc }),
+      { bytes: 0, loc: 0 },
+    );
+    byLanguage.push({
+      language: 'Other',
+      bytes: restSum.bytes,
+      estimatedLoc: restSum.loc,
+      share: ratio(restSum.bytes, totalBytes),
+    });
+  }
+
+  const largestRepos = repoSizes
+    .sort((a, b) => b.bytes - a.bytes || (a.name < b.name ? -1 : 1))
+    .slice(0, 4);
+
+  const expectedTotal = Math.max(owned.length, totalPublicOwnedRepos ?? owned.length);
+
+  return {
+    estimatedTotalLoc,
+    totalBytes,
+    totalDiskKb,
+    inspectedRepos: owned.length,
+    totalPublicOwnedRepos: expectedTotal,
+    truncated: expectedTotal > owned.length,
+    byLanguage,
+    largestRepos,
+    authoredChurn: authoredChurn ?? null,
+  };
 }
 
 // ---------- exhibits ----------
@@ -381,6 +900,27 @@ export function buildDetailReport(
   const calendar = buildCalendar(input.calendarDays);
   const punchCard = buildPunchCard(parsed);
   const repoShape = buildRepoShape(input.user, input.repos);
+  const languageMetrics = buildLanguageMetrics(input.graphqlRepos, input.commitRepos);
+  const quarterlyActivity = buildQuarterlyActivity(
+    input.multiYearDays && input.multiYearDays.length > 0
+      ? input.multiYearDays
+      : input.calendarDays,
+  );
+  const topCommittedRepos = buildTopCommittedRepos(input.commitRepos, 5);
+  const codeVolume = buildCodeVolume(
+    input.graphqlRepos,
+    input.graphqlTotalPublicOwnedRepos,
+    input.authoredChurn,
+  );
+  const topStarredExtended = (input.graphqlRepos ?? [])
+    .filter((r) => !r.fork)
+    .sort((a, b) => b.stargazerCount - a.stargazerCount || (a.name < b.name ? -1 : 1))
+    .slice(0, 5)
+    .map((r) => ({
+      name: r.name,
+      stars: r.stargazerCount,
+      language: r.primaryLanguage?.name ?? null,
+    }));
 
   const notes: string[] = [];
   if (input.commits === null) notes.push('No commit sample available; commit-based exhibits are omitted.');
@@ -406,6 +946,12 @@ export function buildDetailReport(
     punchCard,
     years: buildYears(input.user, input.repos, now),
     languages: buildLanguages(input.repos),
+    ...(languageMetrics.length > 0 ? { languageMetrics } : {}),
+    ...(quarterlyActivity.length > 0 ? { quarterlyActivity } : {}),
+    ...(topStarredExtended.length > 0 ? { topStarredExtended } : {}),
+    ...(topCommittedRepos.length > 0 ? { topCommittedRepos } : {}),
+    ...(codeVolume !== undefined ? { codeVolume } : {}),
+    ...(input.extras !== undefined ? { extras: input.extras } : {}),
     repoShape,
     radar: buildRadar(input, parsed, opts),
   };

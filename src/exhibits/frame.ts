@@ -10,9 +10,9 @@ import {
   type CanvasContext2DLike,
 } from '../canvas/paper.js';
 
-export type ExhibitId = 'A' | 'B' | 'C' | 'D' | 'E' | 'F';
+export type ExhibitId = 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G';
 
-export const EXHIBIT_IDS: readonly ExhibitId[] = ['A', 'B', 'C', 'D', 'E', 'F'];
+export const EXHIBIT_IDS: readonly ExhibitId[] = ['A', 'B', 'C', 'D', 'E', 'F', 'G'];
 
 export interface ExhibitRepoInfo {
   name: string;
@@ -30,6 +30,10 @@ export interface ExhibitDossier extends DetailReport {
   bailAmount?: number;
   missing?: Record<string, number>;
   repos?: readonly ExhibitRepoInfo[];
+  loadingCore?: boolean;
+  loadingChurn?: boolean;
+  churnTimedOut?: boolean;
+  churnSkippedQuota?: boolean;
 }
 
 export interface ExhibitRenderResult {
@@ -53,9 +57,18 @@ export function isExhibitWithheld(
     case 'D':
       return false;
     case 'E':
-      return !dossier.languages || dossier.languages.length === 0;
+      return (
+        (!dossier.languages || dossier.languages.length === 0) &&
+        (!dossier.languageMetrics || dossier.languageMetrics.length === 0)
+      );
     case 'F':
       return false;
+    case 'G':
+      return (
+        !dossier.codeVolume &&
+        !dossier.extras?.workMix &&
+        !dossier.extras?.pullRequests
+      );
   }
 }
 
@@ -93,10 +106,36 @@ export function isDocketPartial(dossier: ExhibitDossier): boolean {
   return false;
 }
 
+function formatByteSizeCompact(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes >= 1_000_000) return `${(bytes / 1_000_000).toFixed(1)} MB`;
+  if (bytes >= 1_000) return `${Math.round(bytes / 1_000)} KB`;
+  return `${bytes} B`;
+}
+
 function buildFooterLines(
   dossier: ExhibitDossier,
   id: ExhibitId,
 ): { primary: string; secondary: string } {
+  if (id === 'G') {
+    const cv = dossier.codeVolume;
+    if (cv) {
+      const churnBit =
+        cv.authoredChurn && !cv.authoredChurn.timedOut && !cv.authoredChurn.skippedQuota && cv.authoredChurn.commitsSampled > 0
+          ? ` — ${cv.authoredChurn.commitsSampled} authored commits sampled`
+          : '';
+      return {
+        primary: `SAMPLE: ${cv.inspectedRepos} of ${cv.totalPublicOwnedRepos} owned public repos (${formatByteSizeCompact(cv.totalBytes)} Linguist code)${churnBit}`,
+        secondary:
+          'Estimated LOC (~32-48 B/line per language); excludes forks, private & external repos.',
+      };
+    }
+    return {
+      primary: 'SAMPLE: Code volume ledger withheld',
+      secondary: 'GraphQL Linguist language bytes unavailable for this record.',
+    };
+  }
+
   if (id === 'A') {
     const calPart = dossier.calendar
       ? `53-week calendar (${dossier.calendar.total.toLocaleString('en-US')} contributions)`

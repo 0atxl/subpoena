@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import {
   fetchDetail,
   handleDetailRequest,
+  type DetailChurnResponseBody,
+  type DetailCoreResponseBody,
   type DetailErrorBody,
   type DetailResponseBody,
 } from '../api/detail';
@@ -17,13 +19,18 @@ import { PRESETS, PRESET_HANDLES, type GitHubBundle } from '../api/presets';
 import { evaluateCharges, isVagueCommitMessage } from '../src/engine/charges';
 import {
   buildCalendar,
+  buildCodeVolume,
   buildDetailReport,
+  buildLanguageMetrics,
   buildLanguages,
   buildPunchCard,
+  buildQuarterlyActivity,
   buildRadar,
   buildRepoShape,
+  buildTopCommittedRepos,
   buildYears,
   detailInputFromBundle,
+  estimateLocFromBytes,
   flattenContributionWeeks,
   type DetailInput,
 } from '../src/engine/details';
@@ -918,5 +925,179 @@ describe('api/gh language & archived preservation and api/detail endpoint', () =
     expect(presetBody.calendar).toBeNull();
     expect(presetBody.sample.notes).toContain('Language data unavailable.');
     expect(presetBody.sample.notes).toContain('Contribution calendar unavailable.');
+  });
+
+  it('computes LOC estimates, multi-lens language metrics, quarterly rollups, and staged ?mode=core / ?mode=churn endpoints', async () => {
+    expect(estimateLocFromBytes(3200, 'Python')).toBe(100);
+    expect(estimateLocFromBytes(3800, 'Rust')).toBe(100);
+
+    const q = buildQuarterlyActivity([
+      { date: '2025-10-05', count: 10 },
+      { date: '2026-04-12', count: 25 },
+    ]);
+    expect(q).toEqual([
+      { quarter: '2025-Q4', count: 10 },
+      { quarter: '2026-Q1', count: 0 },
+      { quarter: '2026-Q2', count: 25 },
+    ]);
+
+    const gqlRepos = [
+      {
+        name: 'app',
+        nameWithOwner: 'dev/app',
+        fork: false,
+        stargazerCount: 15,
+        diskUsage: 200,
+        primaryLanguage: { name: 'TypeScript' },
+        languages: {
+          totalSize: 38_000,
+          edges: [{ size: 38_000, node: { name: 'TypeScript' } }],
+        },
+      },
+    ];
+    const commitRepos = [
+      {
+        repository: {
+          name: 'app',
+          nameWithOwner: 'dev/app',
+          stargazerCount: 15,
+          primaryLanguage: { name: 'TypeScript' },
+        },
+        contributions: { totalCount: 44 },
+      },
+    ];
+    const lm = buildLanguageMetrics(gqlRepos, commitRepos);
+    expect(lm[0]).toMatchObject({
+      language: 'TypeScript',
+      repos: 1,
+      stars: 15,
+      commits: 44,
+      bytes: 38_000,
+      estimatedLoc: 1000,
+    });
+    expect(buildTopCommittedRepos(commitRepos)).toEqual([
+      { name: 'dev/app', commits: 44, language: 'TypeScript', stars: 15 },
+    ]);
+    const cv = buildCodeVolume(gqlRepos, 1);
+    expect(cv?.estimatedTotalLoc).toBe(1000);
+    expect(cv?.totalBytes).toBe(38_000);
+
+    const gqlCalls: string[] = [];
+    const stagedFetch: FetchLike = async (input, init) => {
+      const url = String(input);
+      if (url !== 'https://api.github.com/graphql') {
+        throw new Error(`Unexpected REST request during staged GraphQL mode: ${url}`);
+      }
+      const body = JSON.parse(String(init?.body ?? '{}')) as { query?: string };
+      gqlCalls.push(body.query ?? '');
+      if (body.query?.includes('y0: contributionsCollection')) {
+        return jsonResponse({
+          data: {
+            user: {
+              y0: {
+                contributionCalendar: {
+                  weeks: [{ contributionDays: [{ date: '2026-11-10', contributionCount: 7 }] }],
+                },
+              },
+              y1: {
+                contributionCalendar: {
+                  weeks: [{ contributionDays: [{ date: '2025-05-01', contributionCount: 12 }] }],
+                },
+              },
+            },
+          },
+        });
+      }
+      if (body.query?.includes('history(first:')) {
+        return jsonResponse({
+          data: {
+            r0: {
+              defaultBranchRef: {
+                target: {
+                  history: {
+                    totalCount: 2,
+                    nodes: [
+                      { additions: 120, deletions: 30 },
+                      { additions: 80, deletions: 10 },
+                    ],
+                  },
+                },
+              },
+            },
+          },
+        });
+      }
+      return jsonResponse({
+        data: {
+          user: {
+            id: 'U_kgDOStageTest',
+            login: 'stagedev',
+            name: 'Stage Dev',
+            contributionYears: [2026, 2025],
+            contributionsCollection: {
+              totalCommitContributions: 44,
+              totalIssueContributions: 3,
+              totalPullRequestContributions: 5,
+              totalPullRequestReviewContributions: 2,
+              totalRepositoryContributions: 1,
+              restrictedContributionsCount: 4,
+              contributionCalendar: {
+                weeks: [{ contributionDays: [{ date: '2026-11-10', contributionCount: 7 }] }],
+              },
+              commitContributionsByRepository: commitRepos,
+            },
+            repositories: { totalCount: 1, nodes: gqlRepos },
+            repositoriesContributedTo: { totalCount: 2, nodes: [] },
+            pullRequests: { totalCount: 5, nodes: [{ state: 'MERGED', additions: 50, deletions: 12 }] },
+            mergedPrs: { totalCount: 4 },
+            openPrs: { totalCount: 1 },
+            closedPrs: { totalCount: 0 },
+            issues: { totalCount: 3 },
+            openIssues: { totalCount: 1 },
+            closedIssues: { totalCount: 2 },
+            organizations: { totalCount: 1, nodes: [{ login: 'acme', name: 'Acme' }] },
+            pinnedItems: { nodes: [{ name: 'app', stargazerCount: 15, primaryLanguage: { name: 'TypeScript' } }] },
+          },
+          rateLimit: { limit: 5000, remaining: 4990, cost: 1, resetAt: '2026-11-16T13:00:00Z' },
+        },
+      });
+    };
+
+    const coreRes = await handleDetailRequest(
+      new Request('https://subpoena.test/api/detail?u=stagedev&mode=core'),
+      { fetchImpl: stagedFetch, token: 'ghp_test', now: FIXED_NOW },
+    );
+    expect(coreRes.status).toBe(200);
+    expect(gqlCalls).toHaveLength(2); // 1 core + 1 aliased multi-year
+    const coreBody = (await coreRes.json()) as DetailCoreResponseBody;
+    expect(coreBody.nodeId).toBe('U_kgDOStageTest');
+    expect(coreBody.codeVolume?.estimatedTotalLoc).toBe(1000);
+    expect(coreBody.quarterlyActivity.some((x) => x.quarter === '2025-Q2' && x.count === 12)).toBe(true);
+    expect(coreBody.extras?.workMix?.restrictedPrivate).toBe(4);
+
+    const churnRes = await handleDetailRequest(
+      new Request('https://subpoena.test/api/detail?u=stagedev&mode=churn&nodeId=U_kgDOStageTest&repos=dev/app'),
+      { fetchImpl: stagedFetch, token: 'ghp_test' },
+    );
+    expect(churnRes.status).toBe(200);
+    const churnBody = (await churnRes.json()) as DetailChurnResponseBody;
+    expect(churnBody.timedOut).toBe(false);
+    expect(churnBody.churn?.additions).toBe(200);
+    expect(churnBody.churn?.deletions).toBe(40);
+    expect(churnBody.churn?.netLines).toBe(160);
+
+    // Timeout during Stage 2 churn must fail gracefully with timedOut=true and no-store
+    const timeoutFetch: FetchLike = async () => {
+      throw new DOMException('timed out', 'TimeoutError');
+    };
+    const timedOutChurn = await handleDetailRequest(
+      new Request('https://subpoena.test/api/detail?u=stagedev&mode=churn&nodeId=U_kgDOStageTest&repos=dev/app'),
+      { fetchImpl: timeoutFetch, token: 'ghp_test' },
+    );
+    expect(timedOutChurn.status).toBe(200);
+    expect(timedOutChurn.headers.get('Cache-Control')).toBe('no-store');
+    const timedOutBody = (await timedOutChurn.json()) as DetailChurnResponseBody;
+    expect(timedOutBody.timedOut).toBe(true);
+    expect(timedOutBody.churn?.timedOut).toBe(true);
   });
 });

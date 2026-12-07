@@ -349,6 +349,60 @@ describe('api/gh proxy', () => {
     expect(second.body.commits?.items[0]?.sha).toBe('def5678');
   });
 
+  it('falls back to repo commits when /search/commits times out and avoids pinning 504 timeout failures', async () => {
+    const timeoutSearchFetch: FetchLike = async (input) => {
+      const url = String(input);
+      if (url.endsWith('/users/steipete')) {
+        return jsonResponse({
+          login: 'steipete',
+          id: 58493,
+          avatar_url: 'https://avatars.githubusercontent.com/u/58493?v=4',
+          name: 'Peter Steinberger',
+          type: 'User',
+          public_repos: 1,
+          followers: 1000,
+          created_at: '2009-02-24T00:00:00Z',
+        });
+      }
+      if (url.includes('/users/steipete/repos?')) {
+        return jsonResponse([
+          {
+            name: 'openclaw',
+            full_name: 'steipete/openclaw',
+            fork: false,
+            stargazers_count: 500,
+            language: 'TypeScript',
+            license: { spdx_id: 'MIT', name: 'MIT License' },
+            created_at: '2025-01-01T00:00:00Z',
+            pushed_at: '2026-11-18T12:00:00Z',
+          },
+        ]);
+      }
+      if (url.includes('/events/public?')) return jsonResponse([]);
+      if (url.includes('/search/commits?')) {
+        throw new DOMException('Commit search timed out', 'TimeoutError');
+      }
+      if (url.includes('/repos/steipete/openclaw/commits?author=steipete')) {
+        return jsonResponse([
+          {
+            sha: 'fall123',
+            commit: {
+              message: 'feat: recover after commit search timeout',
+              author: { date: '2026-11-18T12:00:00Z' },
+            },
+          },
+        ]);
+      }
+      return jsonResponse([], 404);
+    };
+
+    const res = await fetchGitHubBundle('steipete', { fetchImpl: timeoutSearchFetch });
+    expect(res.status).toBe(200);
+    expect(res.body.missing.commits).toBeUndefined();
+    expect(res.body.commits?.items).toHaveLength(1);
+    expect(res.body.commits?.items[0]?.sha).toBe('fall123');
+  });
+
   it('handles 404 users cleanly without throwing', async () => {
     const mock404: FetchLike = async () => jsonResponse({ message: 'Not Found' }, 404);
     const res = await handleRequest(

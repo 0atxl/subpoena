@@ -236,6 +236,9 @@ const btnCopyLink = $('btn-copy-link') as HTMLButtonElement;
 const btnCopyX = $('btn-copy-x') as HTMLButtonElement;
 const btnCopyReadme = $('btn-copy-readme') as HTMLButtonElement;
 const btnExhibits = $('btn-exhibits') as HTMLButtonElement;
+const btnGitHubProfile = document.getElementById(
+  'btn-github-profile',
+) as HTMLAnchorElement | null;
 const exhibitsRootEl = $('exhibits-root');
 
 if (!canCopyImage()) {
@@ -270,7 +273,7 @@ function setActionsEnabled(enabled: boolean): void {
 
 function resetExhibitsPanel(): void {
   exhibitsRootEl.hidden = true;
-  exhibitsRootEl.innerHTML = '';
+  exhibitsRootEl.replaceChildren();
 }
 
 function updateExhibitsButtonForVerdict(verdict: VerdictReport | null): void {
@@ -279,6 +282,10 @@ function updateExhibitsButtonForVerdict(verdict: VerdictReport | null): void {
     btnExhibits.disabled = true;
     btnExhibits.classList.remove('is-sealed');
     btnExhibits.textContent = 'MORE EXHIBITS';
+    if (btnGitHubProfile) {
+      btnGitHubProfile.hidden = true;
+      btnGitHubProfile.href = 'https://github.com';
+    }
     return;
   }
   btnExhibits.hidden = false;
@@ -288,10 +295,22 @@ function updateExhibitsButtonForVerdict(verdict: VerdictReport | null): void {
     btnExhibits.disabled = true;
     btnExhibits.classList.add('is-sealed');
     btnExhibits.textContent = 'RECORD SEALED';
+    if (btnGitHubProfile) {
+      btnGitHubProfile.hidden = true;
+      btnGitHubProfile.href = 'https://github.com';
+    }
   } else {
     btnExhibits.disabled = false;
     btnExhibits.classList.remove('is-sealed');
     btnExhibits.textContent = 'MORE EXHIBITS';
+    if (btnGitHubProfile) {
+      btnGitHubProfile.hidden = false;
+      btnGitHubProfile.href = `https://github.com/${encodeURIComponent(verdict.handle)}`;
+      btnGitHubProfile.setAttribute(
+        'aria-label',
+        `View @${verdict.handle} profile on GitHub`,
+      );
+    }
   }
 }
 
@@ -688,7 +707,7 @@ btnExhibits.addEventListener('click', async () => {
 
   const seqAtClick = bookingSeq;
   btnExhibits.disabled = true;
-  btnExhibits.textContent = 'RETRIEVING EXHIBITS...';
+  btnExhibits.textContent = 'OPENING FILE...';
 
   try {
     const mod = await import('../exhibits/exhibits.js');

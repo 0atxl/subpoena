@@ -21,6 +21,8 @@ export interface FetchBundleOptions {
   fetchImpl?: FetchLike;
   now?: Date;
   useFallbackOnError?: boolean;
+  upstreamTimeoutMs?: number;
+  commitSearchTimeoutMs?: number;
 }
 
 export interface FetchBundleResponse {
@@ -113,26 +115,42 @@ export function getPreset(handle: string): GitHubBundle | null {
   };
 }
 
+const DEFAULT_UPSTREAM_TIMEOUT_MS = 4_500;
+const DEFAULT_COMMIT_SEARCH_TIMEOUT_MS = 4_200;
+const DEFAULT_FALLBACK_COMMIT_TIMEOUT_MS = 3_000;
+
 interface SafeResult<T> {
   ok: boolean;
   status: number;
   data: T | null;
 }
 
+function isTimeoutError(err: unknown): boolean {
+  return (
+    (err instanceof DOMException && err.name === 'TimeoutError') ||
+    (err instanceof Error && err.name === 'TimeoutError')
+  );
+}
+
 async function safeFetchGitHub<T>(
   url: string,
   headers: Record<string, string>,
   fetchImpl: FetchLike,
+  timeoutMs = DEFAULT_UPSTREAM_TIMEOUT_MS,
 ): Promise<SafeResult<T>> {
   try {
-    const res = await fetchImpl(url, { headers });
+    const signal =
+      timeoutMs > 0 && typeof AbortSignal?.timeout === 'function'
+        ? AbortSignal.timeout(timeoutMs)
+        : undefined;
+    const res = await fetchImpl(url, signal ? { headers, signal } : { headers });
     if (!res.ok) {
       return { ok: false, status: res.status, data: null };
     }
     const data = (await res.json()) as T;
     return { ok: true, status: res.status, data };
-  } catch {
-    return { ok: false, status: 502, data: null };
+  } catch (err) {
+    return { ok: false, status: isTimeoutError(err) ? 504 : 502, data: null };
   }
 }
 
@@ -220,6 +238,7 @@ async function fetchCommitsFromReposFallback(
   events: readonly GitHubEvent[],
   headers: Record<string, string>,
   fetchImpl: FetchLike,
+  timeoutMs = DEFAULT_FALLBACK_COMMIT_TIMEOUT_MS,
 ): Promise<GitHubCommitSearchResult | null> {
   const candidates: string[] = [];
   const seenRepos = new Set<string>();
@@ -262,6 +281,7 @@ async function fetchCommitsFromReposFallback(
         url,
         headers,
         fetchImpl,
+        timeoutMs,
       );
       return { fullName, res };
     }),
@@ -355,22 +375,33 @@ export async function fetchGitHubBundle(
 
   const encodedHandle = encodeURIComponent(handle);
   const searchQuery = encodeURIComponent(buildCommitSearchQuery(handle, now));
+  const upstreamTimeoutMs =
+    options.upstreamTimeoutMs ?? DEFAULT_UPSTREAM_TIMEOUT_MS;
+  const commitSearchTimeoutMs =
+    options.commitSearchTimeoutMs ?? DEFAULT_COMMIT_SEARCH_TIMEOUT_MS;
+  const fallbackCommitTimeoutMs = Math.min(
+    upstreamTimeoutMs,
+    DEFAULT_FALLBACK_COMMIT_TIMEOUT_MS,
+  );
 
   const [userRes, reposRes, eventsRes] = await Promise.all([
     safeFetchGitHub<Record<string, unknown>>(
       `${GITHUB_API_BASE}/users/${encodedHandle}`,
       headers,
       fetchImpl,
+      upstreamTimeoutMs,
     ),
     safeFetchGitHub<Record<string, unknown>[]>(
       `${GITHUB_API_BASE}/users/${encodedHandle}/repos?sort=pushed&per_page=30&type=owner`,
       headers,
       fetchImpl,
+      upstreamTimeoutMs,
     ),
     safeFetchGitHub<Record<string, unknown>[]>(
       `${GITHUB_API_BASE}/users/${encodedHandle}/events/public?per_page=100`,
       headers,
       fetchImpl,
+      upstreamTimeoutMs,
     ),
   ]);
 
@@ -383,6 +414,7 @@ export async function fetchGitHubBundle(
         `${GITHUB_API_BASE}/search/commits?q=${searchQuery}&sort=author-date&order=desc&per_page=100`,
         headers,
         fetchImpl,
+        commitSearchTimeoutMs,
       );
 
   const missing: MissingParts = {};
@@ -423,6 +455,7 @@ export async function fetchGitHubBundle(
             events,
             headers,
             fetchImpl,
+            fallbackCommitTimeoutMs,
           )
         : null;
       if (fallbackCommits && fallbackCommits.items.length > 0) {
@@ -494,11 +527,13 @@ export async function fetchGitHubBundle(
     },
   };
 
-  const hasTransient403 =
-    missing.commits === 403 ||
-    missing.repos === 403 ||
-    missing.events === 403;
-  if (userRes.ok && !hasTransient403) {
+  const isTransientStatus = (v: MissingReason | undefined) =>
+    v === 403 || v === 429 || v === 504;
+  const hasTransientFailure =
+    isTransientStatus(missing.commits) ||
+    isTransientStatus(missing.repos) ||
+    isTransientStatus(missing.events);
+  if (userRes.ok && !hasTransientFailure) {
     const ttlMs = isPartial ? 15_000 : 60_000;
     bundleCache.set(cacheKey, {
       expiresAt: Date.now() + ttlMs,

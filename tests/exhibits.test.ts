@@ -110,6 +110,113 @@ function makeRichDossier(): ExhibitDossier {
     ],
     searchIncomplete: false,
     calendarDays: makeSyntheticCalendar('heavy-tester'),
+    multiYearDays: [
+      ...makeSyntheticCalendar('heavy-tester'),
+      { date: '2025-02-10', count: 14 },
+      { date: '2025-05-15', count: 22 },
+      { date: '2025-08-20', count: 19 },
+    ],
+    graphqlRepos: [
+      {
+        name: 'kernel-core',
+        nameWithOwner: 'heavy-tester/kernel-core',
+        fork: false,
+        stargazerCount: 2400,
+        diskUsage: 1420,
+        primaryLanguage: { name: 'C' },
+        languages: {
+          totalSize: 420_000,
+          edges: [
+            { size: 380_000, node: { name: 'C' } },
+            { size: 40_000, node: { name: 'Shell' } },
+          ],
+        },
+      },
+      {
+        name: 'rust-tools',
+        nameWithOwner: 'heavy-tester/rust-tools',
+        fork: false,
+        stargazerCount: 680,
+        diskUsage: 880,
+        primaryLanguage: { name: 'Rust' },
+        languages: {
+          totalSize: 210_000,
+          edges: [{ size: 210_000, node: { name: 'Rust' } }],
+        },
+      },
+      {
+        name: 'ts-scripts',
+        nameWithOwner: 'heavy-tester/ts-scripts',
+        fork: false,
+        stargazerCount: 140,
+        diskUsage: 320,
+        primaryLanguage: { name: 'TypeScript' },
+        languages: {
+          totalSize: 95_000,
+          edges: [{ size: 95_000, node: { name: 'TypeScript' } }],
+        },
+      },
+    ],
+    graphqlTotalPublicOwnedRepos: 3,
+    commitRepos: [
+      {
+        repository: {
+          name: 'kernel-core',
+          nameWithOwner: 'heavy-tester/kernel-core',
+          stargazerCount: 2400,
+          primaryLanguage: { name: 'C' },
+        },
+        contributions: { totalCount: 185 },
+      },
+      {
+        repository: {
+          name: 'rust-tools',
+          nameWithOwner: 'heavy-tester/rust-tools',
+          stargazerCount: 680,
+          primaryLanguage: { name: 'Rust' },
+        },
+        contributions: { totalCount: 92 },
+      },
+    ],
+    authoredChurn: {
+      additions: 14200,
+      deletions: 4850,
+      netLines: 9350,
+      commitsSampled: 80,
+      reposSampled: 2,
+      truncated: false,
+    },
+    extras: {
+      nodeId: 'U_kgDOTester',
+      organizations: { totalCount: 1, nodes: [{ login: 'kernel-org', name: 'Kernel Org' }] },
+      pinnedItems: [{ name: 'kernel-core', stargazerCount: 2400, primaryLanguage: 'C' }],
+      contributedTo: {
+        totalCount: 4,
+        nodes: [{ nameWithOwner: 'upstream/cli', stargazerCount: 1200, primaryLanguage: 'Rust' }],
+      },
+      pullRequests: {
+        totalCount: 24,
+        mergedCount: 20,
+        openCount: 2,
+        closedCount: 2,
+        recentAdditions: 1200,
+        recentDeletions: 350,
+        recentCount: 10,
+      },
+      issues: { totalCount: 9, openCount: 1, closedCount: 8 },
+      workMix: {
+        commits: 277,
+        prs: 24,
+        reviews: 18,
+        issues: 9,
+        reposCreated: 2,
+        restrictedPrivate: 12,
+      },
+      starredCount: 64,
+      gistsCount: 5,
+      sponsorsCount: 3,
+      rateLimit: { limit: 5000, remaining: 4980, cost: 1, resetAt: '2026-11-16T13:00:00Z' },
+    },
     now,
   };
   const report = buildDetailReport(input);
@@ -119,8 +226,8 @@ function makeRichDossier(): ExhibitDossier {
   };
 }
 
-describe('Phase 3B Exhibits A-F', () => {
-  it('renders all 6 exhibits cleanly on a complete dossier with valid 1200x675 output', () => {
+describe('Phase 3B Exhibits A-G', () => {
+  it('renders all 7 exhibits cleanly on a complete dossier with valid 1200x675 output', () => {
     const dossier = makeRichDossier();
     expect(isDocketPartial(dossier)).toBe(false);
 
@@ -167,6 +274,7 @@ describe('Phase 3B Exhibits A-F', () => {
     expect(results[3]!.withheld).toBe(false); // Exhibit D time served
     expect(results[4]!.withheld).toBe(true); // Exhibit E withheld without languages
     expect(results[5]!.withheld).toBe(false); // Exhibit F prints NOT ON FILE for archived
+    expect(results[6]!.withheld).toBe(true); // Exhibit G withheld without GraphQL codeVolume
   });
 
   it('handles empty / sparse dossiers with null punchCard, null calendar, and n<5 radar axes', () => {
@@ -286,6 +394,7 @@ describe('Phase 3B Exhibits A-F', () => {
     expect(exCode).toContain('EXHIBIT WITHHELD');
     expect(exCode).toContain('BAR SCALE: SQUARE-ROOT');
     expect(exCode).toContain('commits, PRs, issues, reviews');
+    expect(exCode).toContain('CODE VOLUME & LOC');
     expect(exCode).not.toContain('CLEAN ON ');
   });
 
@@ -298,10 +407,14 @@ describe('Phase 3B Exhibits A-F', () => {
 
     expect(isExhibitWithheld('A', { ...rich, calendar: null })).toBe(true);
     expect(isExhibitWithheld('B', { ...rich, punchCard: null })).toBe(true);
-    expect(isExhibitWithheld('E', { ...rich, languages: [] })).toBe(true);
+    expect(isExhibitWithheld('E', { ...rich, languages: [], languageMetrics: [] })).toBe(true);
     expect(isExhibitWithheld('C', rich)).toBe(false);
     expect(isExhibitWithheld('D', rich)).toBe(false);
     expect(isExhibitWithheld('F', rich)).toBe(false);
+    expect(isExhibitWithheld('G', rich)).toBe(false);
+    expect(
+      isExhibitWithheld('G', { ...rich, codeVolume: null, extras: null }),
+    ).toBe(true);
 
     const detailDir = path.resolve(process.cwd(), 'dev/fixtures/detail');
     const slugs = ['torvalds', 'dependabot-bot', 'vercel', 'sindresorhus', 'octocat', 'ghost'];
