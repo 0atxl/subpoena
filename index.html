@@ -94,13 +94,16 @@
       </section>
 
       <aside class="rail" aria-label="Dossier actions">
-        <div class="tape">
-          <h3>KNOWN OFFENDERS</h3>
-          <button type="button" data-u="torvalds">torvalds</button>
-          <button type="button" data-u="sindresorhus">sindresorhus</button>
-          <button type="button" data-u="gaearon">gaearon</button>
-          <button type="button" data-u="octocat">octocat</button>
-        </div>
+        <section class="pin-deck" id="pin-deck" aria-label="Known offenders">
+          <div class="pin-deck-head">
+            <h3>KNOWN OFFENDERS</h3>
+          </div>
+          <ul class="deck-list">
+            <li class="deck-item">
+              <button type="button" class="deck-card" data-u="torvalds">torvalds</button>
+            </li>
+          </ul>
+        </section>
 
         <div class="sound-wrap">
           <button
@@ -165,6 +168,13 @@
       Remove a handle:
       <a id="optout-contact" href="mailto:hello@atulk.me">hello@atulk.me</a>
     </footer>
+
+    <dialog
+      class="pinboard-dialog"
+      id="pinboard-dialog"
+      closedby="any"
+      aria-labelledby="pinboard-title"
+    ></dialog>
 
     <div
       class="lightbox"

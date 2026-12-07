@@ -31,10 +31,22 @@ export interface FetchBundleResponse {
   body: GitHubBundle;
 }
 
-const GITHUB_API_BASE = 'https://api.github.com';
+export const GITHUB_API_BASE = 'https://api.github.com';
 export const CACHE_CONTROL_COMPLETE =
   'public, s-maxage=3600, stale-while-revalidate=86400';
 export const CACHE_CONTROL_PARTIAL = 'public, s-maxage=60';
+
+export function buildGitHubHeaders(token?: string): Record<string, string> {
+  const headers: Record<string, string> = {
+    Accept: 'application/vnd.github+json',
+    'X-GitHub-Api-Version': '2022-11-28',
+    'User-Agent': 'subpoena-rap-sheet',
+  };
+  if (token && token.trim().length > 0) {
+    headers.Authorization = `Bearer ${token.trim()}`;
+  }
+  return headers;
+}
 
 const bundleCache = new Map<
   string,
@@ -119,7 +131,7 @@ const DEFAULT_UPSTREAM_TIMEOUT_MS = 4_500;
 const DEFAULT_COMMIT_SEARCH_TIMEOUT_MS = 4_200;
 const DEFAULT_FALLBACK_COMMIT_TIMEOUT_MS = 3_000;
 
-interface SafeResult<T> {
+export interface SafeResult<T> {
   ok: boolean;
   status: number;
   data: T | null;
@@ -132,7 +144,7 @@ function isTimeoutError(err: unknown): boolean {
   );
 }
 
-async function safeFetchGitHub<T>(
+export async function safeFetchGitHub<T>(
   url: string,
   headers: Record<string, string>,
   fetchImpl: FetchLike,
@@ -363,15 +375,7 @@ export async function fetchGitHubBundle(
   const fetchImpl = options.fetchImpl ?? fetch;
   const token = resolveGitHubToken(options.token);
   const useFallback = options.useFallbackOnError ?? true;
-
-  const headers: Record<string, string> = {
-    Accept: 'application/vnd.github+json',
-    'X-GitHub-Api-Version': '2022-11-28',
-    'User-Agent': 'subpoena-rap-sheet',
-  };
-  if (token && token.trim().length > 0) {
-    headers.Authorization = `Bearer ${token.trim()}`;
-  }
+  const headers = buildGitHubHeaders(token);
 
   const encodedHandle = encodeURIComponent(handle);
   const searchQuery = encodeURIComponent(buildCommitSearchQuery(handle, now));

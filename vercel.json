@@ -23,6 +23,10 @@
       "maxDuration": 5,
       "includeFiles": "index.html",
       "excludeFiles": "{dev/**,tests/**,assets/**,**/*.test.ts}"
+    },
+    "api/wanted.ts": {
+      "maxDuration": 10,
+      "excludeFiles": "{dev/**,tests/**,assets/**,**/*.test.ts}"
     }
   },
   "routes": [

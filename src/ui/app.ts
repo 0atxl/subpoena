@@ -19,6 +19,7 @@ import {
 } from '../lib/copy.js';
 import { canvasToPngBlob, downloadCardPng } from '../lib/export-png.js';
 import { sfx } from '../lib/sfx.js';
+import { initPinBoard, type PinBoardController } from './offenders.js';
 import {
   OPT_OUT_CONTACT,
   getOptOutContactHref,
@@ -221,6 +222,8 @@ const actionStatusEl = $('action-status');
 const lightboxEl = $('lightbox');
 const lightboxImg = $('lightbox-img') as HTMLImageElement;
 const lightboxCloseBtn = $('lightbox-close') as HTMLButtonElement;
+const pinDeckEl = $('pin-deck');
+const pinboardDialogEl = $('pinboard-dialog') as HTMLDialogElement;
 const optoutContactEl = document.getElementById(
   'optout-contact',
 ) as HTMLAnchorElement | null;
@@ -251,6 +254,7 @@ let bookingSeq = 0;
 let lightboxObjectUrl: string | null = null;
 let lightboxReturnFocusEl: HTMLElement | null = null;
 const prewarmedHandles = new Set<string>();
+let pinBoard: PinBoardController | null = null;
 
 function prewarmCardPreview(handle: string): void {
   const key = normalizeHandle(handle);
@@ -380,6 +384,7 @@ async function openLightbox(): Promise<void> {
 function clearCardForError(message: string): void {
   currentVerdict = null;
   currentBundle = null;
+  pinBoard?.setActiveHandle(null);
   setActionsEnabled(false);
   updateExhibitsButtonForVerdict(null);
   resetExhibitsPanel();
@@ -583,6 +588,7 @@ async function bookHandle(rawInput: string, updateUrl = true): Promise<void> {
 
   currentVerdict = verdict;
   currentBundle = bundle;
+  pinBoard?.recordBooked(verdict, bundle);
   wrapEl.classList.add('is-booked');
   sheetEl.classList.add('is-booked');
   stripCaseEl.hidden = false;
@@ -668,13 +674,14 @@ window.addEventListener('keydown', (e) => {
   }
 });
 
-document.querySelectorAll<HTMLButtonElement>('[data-u]').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    const handle = btn.dataset.u ?? '';
-    if (!handle) return;
+pinBoard = initPinBoard({
+  deckMountEl: pinDeckEl,
+  dialogEl: pinboardDialogEl,
+  onSelectHandle: (handle) => {
     inputEl.value = handle;
     void bookHandle(handle);
-  });
+  },
+  onStatus: setActionStatus,
 });
 
 soundBtn.addEventListener('click', () => {

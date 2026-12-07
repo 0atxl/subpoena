@@ -28,7 +28,8 @@ function localApiPlugin(): Plugin {
           !rawUrl.startsWith('/api/detail') &&
           !rawUrl.startsWith('/api/card') &&
           !rawUrl.startsWith('/api/health') &&
-          !rawUrl.startsWith('/api/page')
+          !rawUrl.startsWith('/api/page') &&
+          !rawUrl.startsWith('/api/wanted')
         ) {
           return next();
         }
@@ -63,6 +64,9 @@ function localApiPlugin(): Plugin {
           } else if (rawUrl.startsWith('/api/page')) {
             const mod = await server.ssrLoadModule('/api/page.ts');
             webRes = mod.handlePageRequest(webReq);
+          } else if (rawUrl.startsWith('/api/wanted')) {
+            const mod = await server.ssrLoadModule('/api/wanted.ts');
+            webRes = await mod.handleWantedRequest(webReq);
           } else {
             const mod = await server.ssrLoadModule('/api/health.ts');
             webRes = await mod.handleHealthRequest();
